@@ -24,9 +24,9 @@ def held(qty, avg, stop, entry="2026-11-02", kind="점검용", tid=None):
             "trade_id": tid or f"x-{entry}-{qty}"}
 
 
-SETTLE = {"time": "15:40:05", "account": {"990005": 24, "990004": 20, "990009": 15}, "avg_price": {"990005": 41_200.0, "990004": 9_000.0, "990009": 12_000.0},
-          "d2": 16_000_000.0, "equity": 17_000_000.0, "cur_price": {"990005": 40_950.0, "990004": 9_100.0, "990009": 11_900.0},
-          "realized": {"pnl": -12_345.0, "n": 1, "unknown": [], "by_code": {"990006": -12_345.0}}}
+SETTLE = {"time": "15:40:05", "account": {"990005": 24, "990004": 20, "990010": 15}, "avg_price": {"990005": 41_200.0, "990004": 9_000.0, "990010": 12_000.0},
+          "d2": 16_000_000.0, "equity": 17_000_000.0, "cur_price": {"990005": 40_950.0, "990004": 9_100.0, "990010": 11_900.0},
+          "realized": {"pnl": -12_345.0, "n": 1, "unknown": [], "by_code": {"990007": -12_345.0}}}
 
 
 class AfterCloseRestart(Base):
@@ -36,20 +36,20 @@ class AfterCloseRestart(Base):
         super().setUp()
         self.clk.t = pd.Timestamp("2026-11-10 15:20:00")
         d9 = S.Day(os.path.join(self.tmp, "2026-11-09.json"), pd.Timestamp("2026-11-09"), clock=self.clk)
-        d9.set("settlement", {"time": "15:40:00", "d2": 16_543_210.0, "equity": 17_500_000.0, "cur_price": {"990005": 39_000.0, "990006": 29_000.0}})
-        P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237), "990006": held(9, 30_000, 27_000)}, "trade_seq": 2})
-        self.fk.balance_rows = [bal_row("990005", 24, avg=41_200), bal_row("990006", 9, avg=30_000)]
+        d9.set("settlement", {"time": "15:40:00", "d2": 16_543_210.0, "equity": 17_500_000.0, "cur_price": {"990005": 39_000.0, "990007": 29_000.0}})
+        P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237), "990007": held(9, 30_000, 27_000)}, "trade_seq": 2})
+        self.fk.balance_rows = [bal_row("990005", 24, avg=41_200), bal_row("990007", 9, avg=30_000)]
 
     def day_done(self):
         """그날 상주가 끝까지 돈 것: 오늘 체결(확인 끝) + 15:40 정산 기록 + 15:40 보유 갱신된 장부"""
         res = self.started("15:20:00", live=False)
-        self.filled_sell(res.om, code="990006", qty=9, price=29_000, stage="trend_sell")
+        self.filled_sell(res.om, code="990007", qty=9, price=29_000, stage="trend_sell")
         self.filled_buy(res.om, code="990004", qty=20, price=9_000)
-        self.filled_buy(res.om, code="990009", qty=15, price=12_000)
+        self.filled_buy(res.om, code="990010", qty=15, price=12_000)
         res.day.set("settlement", dict(SETTLE))
         res.day.set("positions_baseline", {"held": res.positions()["held"], "trade_seq": 2, "time": "15:40:30"})  # 15:40 보유 갱신 시작 때 장부 (ac_positions)
         P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237), "990004": held(20, 9_000, 8_500, entry="2026-11-10"),
-                                           "990009": held(15, 12_000, 11_000, entry="2026-11-10")}, "trade_seq": 4})
+                                           "990010": held(15, 12_000, 11_000, entry="2026-11-10")}, "trade_seq": 4})
         self.clk.at("16:00:00")
         return res
 
@@ -113,17 +113,17 @@ class AfterCloseRestart(Base):
 class NoteViewIsolated(Base):
     def test_note_view_error_does_not_skip_qty_review(self):
         self.clk.t = pd.Timestamp("2026-11-10 10:00:00")
-        P.save(self.R.POSITIONS, {"held": {"990010": held(28, 31_000, 30_000)}, "trade_seq": 1})
-        self.fk.balance_rows = [bal_row("990010", 56, avg=31_000)]                # 계좌 > 장부 -> 수동 확인 표시
+        P.save(self.R.POSITIONS, {"held": {"990011": held(28, 31_000, 30_000)}, "trade_seq": 1})
+        self.fk.balance_rows = [bal_row("990011", 56, avg=31_000)]                # 계좌 > 장부 -> 수동 확인 표시
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 33_000.0
+        self.quotes["990011"] = 33_000.0
 
         def boom(r):
             raise RuntimeError("조회용 값 저장 실패")
         res.note_view = boom
         r = res.stop_minute()
-        self.assertEqual(r["qty_changed"], {"990010": {"file": 28, "account": 56}})
-        self.assertIn("qty_review", res.positions()["held"]["990010"])           # 예전: 예외로 표시·저장을 건너뜀
+        self.assertEqual(r["qty_changed"], {"990011": {"file": 28, "account": 56}})
+        self.assertIn("qty_review", res.positions()["held"]["990011"])           # 예전: 예외로 표시·저장을 건너뜀
         logs = ""
         for fn in os.listdir(os.path.join(self.R.LOG_DIR, "resident")):          # 상주 로그 파일 이름은 실제 날짜
             with open(os.path.join(self.R.LOG_DIR, "resident", fn), encoding="utf-8") as f:

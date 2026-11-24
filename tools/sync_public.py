@@ -6,7 +6,7 @@
 - 비공개 저장소는 읽기만 한다: `git show <rev>:<경로>` 로 커밋된 내용을 읽는다 (작업 폴더·인덱스를 건드리지 않음).
 - --held 는 실제 장부·보유 장부·주문 기록이 있는 폴더 (logs/exec 또는 그 백업 사본). 거기 나온 종목 코드는 복사본에서
   가짜 코드로 바꾸고, 저장소 검사에서도 남아 있으면 실패한다 (백테스트 결과 폴더 제외). 코드는 이 파일에 적지 않는다.
-  같은 기록의 실제 체결·주문 가격, 체결 금액, 체결 수량(10주 이상)도 실행 쪽 파일·문서에 남아 있으면 실패한다
+  같은 기록의 실제 체결·주문 가격, 체결 금액, 체결 수량(10주 넘는 것)도 실행 쪽 파일·문서에 남아 있으면 실패한다
   (명세·시험에 인용된 체결 값은 FILL_TEMPLATES 로 가짜 체결로 바꿈).
 - ALLOW 에 적은 파일만 복사한다. DENY 에 걸리는 경로는 ALLOW 에 있어도 복사하지 않고 실패한다.
 - 비공개 저장소 커밋 해시(명세·시험 주석의 인용)는 `<커밋>` 으로 바꾸고, 저장소 어디에든 남아 있으면 검사 실패.
@@ -49,7 +49,8 @@ ALLOW = [
         "test_broad11.py", "test_broad12.py",
         "test_backup.py", "test_basefactor.py", "test_closed.py", "test_codex.py", "test_confirm.py", "test_csat.py", "test_diag.py",
         "test_failshare.py", "test_fetchfill.py", "test_fix.py", "test_fix11r.py", "test_fix11u.py",
-        "test_fix11uv.py", "test_fix11v.py", "test_fix11w.py", "test_fix11wm.py", "test_fix11wn.py",
+        "test_fix11uv.py", "test_fix11v.py", "test_fix11w.py", "test_fix11wm.py", "test_fix11wn.py", "test_fix11wo.py",
+        "test_fix11wp.py",
         "test_intraday.py", "test_memcash.py", "test_mock1.py", "test_netguard.py",
         "test_orders.py", "test_rebase.py", "test_safety.py", "test_second.py", "test_snap1520.py", "test_swap.py",
         "test_third.py",
@@ -74,7 +75,8 @@ ALLOW = [
 ]
 
 # 절대 복사하지 않는 것 (폴더 조각 또는 파일 이름 패턴)
-DENY_DIRS = ("logs/", "data/", "models_live/", "state/", "intents/", "snapshots/", "scores/", "dist/")
+DENY_DIRS = ("logs/", "data/", "models_live/", "state/", "intents/", "snapshots/", "scores/", "dist/",
+             "model_baseline/")  # 월별 모델 기준 예측: 실제 종목·날짜별 특징값·예측
 DENY_NAMES = (
     "config.json", "summary*.csv", ".env", ".env.*", "*.env", "*token_cache*", "positions*.json", "ledger*.json",
     "intents*.json", "*.intent*", "*snapshot*", "*.pid", "*.lock", "resident.info.json", "resident.stop",
@@ -82,7 +84,7 @@ DENY_NAMES = (
 )
 
 # 저장소에 있으면 안 되는 것 (검사 단계). results/ 의 백테스트 summary.csv 는 예전부터 공개한 결과라 여기서는 보지 않는다.
-REPO_DENY_DIRS = ("logs/", "data/", "models_live/", "dist/")
+REPO_DENY_DIRS = ("logs/", "data/", "models_live/", "dist/", "model_baseline/")
 REPO_DENY_NAMES = (
     "backtest_swing/live/config.json", ".env", ".env.*", "*.env", "*token_cache*", "positions*.json", "ledger*.json",
     "resident.pid", "resident.lock", "resident.info.json", "resident.stop", "heartbeat.log", "SUBPC_MANIFEST*",
@@ -390,7 +392,7 @@ def report(title: str, hits) -> None:
 
 
 def held_values(dirs: list[str]) -> set[str]:
-    """--held 폴더의 보유 장부·주문 기록에 나온 실제 체결·주문 가격(1,000원 이상)·체결 금액·체결 수량(10주 이상) 문구"""
+    """--held 폴더의 보유 장부·주문 기록에 나온 실제 체결·주문 가격(1,000원 이상)·체결 금액·체결 수량(10주 넘는 것, 10주는 시험 곳곳의 표준 가짜 수량이라 뺌) 문구"""
     toks = set()
 
     def money(x):
@@ -406,7 +408,7 @@ def held_values(dirs: list[str]) -> set[str]:
             if isinstance(q, int) and q > 0 and isinstance(o.get("fill_price"), (int, float)):
                 if q * o["fill_price"] >= 10_000 and q * o["fill_price"] == int(q * o["fill_price"]):
                     money(int(q * o["fill_price"]))
-                if q >= 10:
+                if q > 10:
                     toks.update({f"{q}주", f'"filled_qty": {q}', f'"cntr_qty": "{q}"'})
             for v in o.values():
                 walk(v)
@@ -663,14 +665,64 @@ def replace_hold(stage: Path) -> tuple[list[str], list[str]]:
     return errs, sorted(toks | {f"{real['qa']}주", f"{real['qb']}주"})
 
 
+def head_lines(rel: str) -> set[str]:
+    """이 공개 저장소 HEAD(지난 공개본)의 그 파일 줄들. 없으면 빈 집합"""
+    r = subprocess.run(["git", "-C", str(DST), "show", f"HEAD:{rel}"], capture_output=True)
+    return set(r.stdout.decode("utf-8", errors="replace").splitlines()) if r.returncode == 0 else set()
+
+
 def held_hits(root: Path, rels, held: set[str]) -> list[tuple[str, str]]:
-    """보유·주문 종목 코드가 남은 곳 (백테스트 결과 폴더는 예전부터 공개한 결과라 보지 않음)"""
+    """보유·주문 종목 코드가 남은 곳 (백테스트 결과 폴더는 예전부터 공개한 결과라 보지 않음). 지난 공개본에 글자 그대로 있던 줄은
+    뺀다: 보유 전부터 공개된 줄이라 그대로 두는 것 (restore_public). 검사는 커밋 전에 돌린다 (HEAD = 지난 공개본)"""
     rx = code_rx(held)
     hits = []
     for rel in rels:
+        old = None
         for i, line in enumerate((root / rel).read_bytes().decode("utf-8", errors="replace").splitlines()):
-            hits += [(f"{rel}:{i + 1}:{m.start() + 1}", "held-code") for m in rx.finditer(line)]
+            found = [(f"{rel}:{i + 1}:{m.start() + 1}", "held-code") for m in rx.finditer(line)]
+            if found:
+                old = head_lines(rel) if old is None else old
+                hits += [] if line in old else found
     return hits
+
+
+def public_before(held: set[str]) -> set[str]:
+    """보유·주문 코드 중 지난 공개본의 실행 쪽 파일에 이미 원래 코드로 있던 것 (보유 전부터 공개: 10-30 일봉 실패 종목 같은 시험 자료)"""
+    rx, out = code_rx(held), set()
+    for p in ALLOW:
+        if is_text(p):
+            r = subprocess.run(["git", "-C", str(DST), "show", f"HEAD:{p}"], capture_output=True)
+            out.update(m.group(0) for m in rx.finditer(r.stdout.decode("utf-8", errors="replace")))
+    return out
+
+
+def restore_public(stage: Path, masks: dict[str, str], keep: set[str]) -> list[str]:
+    """keep 코드가 든 줄이 지난 공개본에 글자 그대로 있으면 원래 코드로 되돌린다 (가짜 코드로 바꾸면 diff 가 그 코드를 보유 종목으로
+    드러냄). 지난 공개본에 없는 줄에 keep 코드가 있으면 실패 (새로 생긴 줄: 직접 확인)."""
+    inv = {masks[c]: c for c in keep if c in masks}
+    if not inv:
+        return []
+    rx = re.compile(r"(?<!\d)(" + "|".join(sorted(inv)) + r")(?!\d)")
+    errs = []
+    for p in ALLOW:
+        if not is_text(p):
+            continue
+        f = stage / p
+        t = f.read_bytes().decode("utf-8")
+        if not rx.search(t):
+            continue
+        old, out = head_lines(p), []
+        for i, ln in enumerate(t.splitlines(keepends=True)):
+            if rx.search(ln):
+                body = ln.rstrip("\r\n")
+                cand = rx.sub(lambda m: inv[m.group(1)], body)
+                if cand in old:
+                    ln = cand + ln[len(body):]
+                else:
+                    errs.append(f"{p}:{i + 1}: 보유 전부터 공개된 종목 코드가 지난 공개본에 없는 줄에 있음 (가짜 코드로 바뀌면 diff 로 드러남, 직접 확인)")
+            out.append(ln)
+        f.write_bytes("".join(out).encode("utf-8"))
+    return errs
 
 
 def local_names(src: Path, rev: str) -> tuple[dict[str, str], list[str]]:
@@ -731,6 +783,7 @@ def apply_rewrites(stage: Path, src: Path, held: set[str], names: dict[str, str]
             t = rx.sub(lambda m: masks[m.group(0)], t) if rx else t
             f.write_bytes(mask_names(t, names).encode("utf-8"))
     mask_commits(stage, src, [p for p in ALLOW if is_text(p)])
+    errs += restore_public(stage, masks, public_before(held))
     return errs, fill_toks
 
 

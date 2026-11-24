@@ -498,6 +498,12 @@ class Resident:
         allow = bool(CFG["orders_enabled"]) and (env == "mock" or bool(CFG["allow_prod_orders"]))
         return O.Broker(c, allow_orders=allow, env=env)  # 11L: env = 공용 호출 제한기의 토큰 키
 
+    def decided(self, t):
+        """11W P: 주문 모듈의 결정 시각 (이 안의 전송 시간창 = t 기준 + 절대 상한). 주문 모듈이 없으면 아무것도 안 함"""
+        import contextlib
+        om = self.om
+        return om.decided(t) if om is not None and hasattr(om, "decided") else contextlib.nullcontext()
+
     def new_om(self, d):
         store = O.IntentStore(os.path.join(CFG["state_dir"], "intents", f"{d.date.date()}.json"), clock=self.now)
         return O.OrderManager(self.broker, clock=self.clock, sleep=self.sleep, notify=alert, times=T, store=store)
@@ -2144,7 +2150,7 @@ class Resident:
         t, d, om = self.now(), self.day, self.om
         day = d.date if d is not None else t.normalize()
         v = {"now": t.strftime("%Y-%m-%d %H:%M:%S"), "today": str(day.date()), "commission": commission_rate(),
-             "data_version": self.ctx.get("data_version"), "buy_allowed": self.ctx.get("buy_allowed")}
+             "data_version": self.ctx.get("data_version"), "buy_allowed": self.ctx.get("buy_allowed"), "buy_from": T["buy_from"]}  # 11W O: /status "15:21 매수 판단 전"
         if d is not None:
             with d.lock:
                 v["day"] = json.loads(json.dumps(d.s, default=str))
@@ -3984,21 +3990,22 @@ class Resident:
                 self.next_day_report(t)
             except Exception as e:  # noqa: BLE001
                 d.err(f"다음 날 대조 요약 오류: {e!r}"[:300])
-        if T["trend_sell_from"] <= hms <= T["trend_sell_until"]:
-            if not d.done("trend_sell") and self.trend_wait(hms):
-                step = "trend_wait"
-            elif not d.done("trend_sell"):
-                step = "trend_sell"
-                S.run_step(d, "trend_sell", self.trend_sell, self.om, alert)
-            elif self.last_trend_minute != t.strftime("%H:%M"):  # 확인 리뷰 N3: SUCCEEDED 뒤에도 매 분 새 대상·다시 보낼 것 확인
-                self.last_trend_minute = t.strftime("%H:%M")
-                codes = self.om.resendable("trend_sell") + self.trend_new_targets()
-                if codes:
-                    step = "trend_more"
-                    try:
-                        self.trend_send(list(dict.fromkeys(codes)), "매 분 확인: 다시 보낼 것·새 대상")
-                    except Exception as e:  # noqa: BLE001  (계좌 조회 실패 등: 다음 분에 다시)
-                        d.err(f"추세 매도 매 분 확인 오류 (다음 분에 다시): {e!r}")
+        with self.decided(t):  # 11W P: 추세 매도 전송 시간창은 이 tick 시작 시각으로 (계좌 조회 지연으로 08:59 를 넘겨도 08:59:50 전이면 보냄)
+            if T["trend_sell_from"] <= hms <= T["trend_sell_until"]:
+                if not d.done("trend_sell") and self.trend_wait(hms):
+                    step = "trend_wait"
+                elif not d.done("trend_sell"):
+                    step = "trend_sell"
+                    S.run_step(d, "trend_sell", self.trend_sell, self.om, alert)
+                elif self.last_trend_minute != t.strftime("%H:%M"):  # 확인 리뷰 N3: SUCCEEDED 뒤에도 매 분 새 대상·다시 보낼 것 확인
+                    self.last_trend_minute = t.strftime("%H:%M")
+                    codes = self.om.resendable("trend_sell") + self.trend_new_targets()
+                    if codes:
+                        step = "trend_more"
+                        try:
+                            self.trend_send(list(dict.fromkeys(codes)), "매 분 확인: 다시 보낼 것·새 대상")
+                        except Exception as e:  # noqa: BLE001  (계좌 조회 실패 등: 다음 분에 다시)
+                            d.err(f"추세 매도 매 분 확인 오류 (다음 분에 다시): {e!r}")
         if hms >= T["data_check"] and not d.done("data_check"):
             step = "data_check"
             S.run_step(d, "data_check", self.data_check, notify=alert)
@@ -4009,30 +4016,31 @@ class Resident:
                 and (hms < T["no_new_order_after"] or self.plan_job is not None):
             step = "snapshot"
             self.plan_tick(hms)
-        if T["buy_from"] <= hms < T["no_new_order_after"] and not d.done("buy") and self.plan_pending():
-            step = "plan_wait"
-            if not d.s.get("plan_wait"):
-                d.set("plan_wait", {"since": hms, "snapshot": d.status("snapshot")})
-                rlog(f"주문 계획 아직 안 됨 ({hms}, 스냅샷 {d.status('snapshot')}) -> 계획이 끝나면 바로 매수 ({T['no_new_order_after'][:5]} 전까지)", "WARN")
-        elif T["buy_from"] <= hms < T["no_new_order_after"] and not d.done("buy"):  # 11L 보완 2: 매수 마감 하나 = 15:28 전
-            step = "buy"
-            S.run_step(d, "buy", self.buy, self.om, alert)
-        elif T["buy_from"] <= hms < T["no_new_order_after"] and self.last_buy_minute != t.strftime("%H:%M"):  # N2: 매 분 보내지 못한 매수 다시
-            self.last_buy_minute = t.strftime("%H:%M")
-            ar = d.s.get("buy_account_retry") or {}
-            if ar.get("pending") and ar.get("minute") != t.strftime("%H:%M"):  # 11L 보완 3: 매수 전 계좌 조회 일시 실패 -> 매 분 다시 (성공하면 매수)
-                step = "buy_retry"
-                try:
-                    self.buy()
-                except Exception as e:  # noqa: BLE001  (다음 분에 다시)
-                    d.err(f"매수 다시 (계좌 조회 실패 뒤) 오류: {e!r}"[:300])
-            codes = self.om.resendable("buy")
-            if codes:
-                step = "buy_more"
-                try:
-                    self.buy_resend(codes)
-                except Exception as e:  # noqa: BLE001  (다음 분에 다시)
-                    d.err(f"매수 다시 보내기 오류 (다음 분에 다시): {e!r}"[:300])
+        with self.decided(t):  # 11W P: 매수 전송 시간창은 이 tick 시작 시각으로 (계획 반영·계좌 조회 지연으로 15:28 을 넘겨도 15:29:50 전이면 보냄)
+            if T["buy_from"] <= hms < T["no_new_order_after"] and not d.done("buy") and self.plan_pending():
+                step = "plan_wait"
+                if not d.s.get("plan_wait"):
+                    d.set("plan_wait", {"since": hms, "snapshot": d.status("snapshot")})
+                    rlog(f"주문 계획 아직 안 됨 ({hms}, 스냅샷 {d.status('snapshot')}) -> 계획이 끝나면 바로 매수 ({T['no_new_order_after'][:5]} 전까지)", "WARN")
+            elif T["buy_from"] <= hms < T["no_new_order_after"] and not d.done("buy"):  # 11L 보완 2: 매수 마감 하나 = 15:28 전
+                step = "buy"
+                S.run_step(d, "buy", self.buy, self.om, alert)
+            elif T["buy_from"] <= hms < T["no_new_order_after"] and self.last_buy_minute != t.strftime("%H:%M"):  # N2: 매 분 보내지 못한 매수 다시
+                self.last_buy_minute = t.strftime("%H:%M")
+                ar = d.s.get("buy_account_retry") or {}
+                if ar.get("pending") and ar.get("minute") != t.strftime("%H:%M"):  # 11L 보완 3: 매수 전 계좌 조회 일시 실패 -> 매 분 다시 (성공하면 매수)
+                    step = "buy_retry"
+                    try:
+                        self.buy()
+                    except Exception as e:  # noqa: BLE001  (다음 분에 다시)
+                        d.err(f"매수 다시 (계좌 조회 실패 뒤) 오류: {e!r}"[:300])
+                codes = self.om.resendable("buy")
+                if codes:
+                    step = "buy_more"
+                    try:
+                        self.buy_resend(codes)
+                    except Exception as e:  # noqa: BLE001  (다음 분에 다시)
+                        d.err(f"매수 다시 보내기 오류 (다음 분에 다시): {e!r}"[:300])
         if hms >= T["no_new_order_after"] and (d.s.get("buy_account_retry") or {}).get("pending"):  # 15:28 전까지 계좌 조회가 끝내 실패
             with d.lock:
                 d.s["buy_account_retry"].update(pending=False, expired=hms)

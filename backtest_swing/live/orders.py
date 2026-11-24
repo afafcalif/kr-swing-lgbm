@@ -1,7 +1,7 @@
 """
 주문 모듈 (EXEC_SPEC 1-4, 1A, 2장, 3B, 5장; 2026-10-22 결정, 2026-10-24 결정 (코드 리뷰) 반영). 모의투자(KRX 만)부터.
 
-- 매수: 장 마감 동시호가 지정가 trde_tp "0", 가격 = 15:19 가격 x 1.05 를 호가 단위로 올림. 15:21 ~ 15:25 에 보내고 15:28 이후 새 주문 없음.
+- 매수: 장 마감 동시호가 지정가 trde_tp "0", 가격 = 15:19 가격 x 1.05 를 호가 단위로 올림. 15:21 ~ 15:25 에 보내고 15:28 이후 새 주문 없음 (11W P: 회차 결정 시각 기준, 계좌 조회 지연은 절대 상한 15:29:50 까지).
 - 랜덤엔드: 마감 동시호가는 15:30 이후 최대 30초 안에 체결될 수 있어 15:30 에는 취소하지 않는다. 15:35 에 체결·미체결 조회로
   체결 수량·체결가·체결 시각을 확인하고, 미체결 수량은 "미체결 건너뜀"으로 기록한 뒤 그때 남아 있으면 취소한다.
 - 매도: 손절 = 1분 시세 조회 현재가 < 손절가(백테스트 저가 < 손절가 와 같게 미만)면 "손절 진행 중"으로 고정, 팔릴 때까지 매 분 KRX 시장가(trde_tp "3")
@@ -49,6 +49,8 @@ RETRY_MAX_GAP = 10
 CANCEL_MAX = 2            # 15:35 취소: 서버가 거부·불명(REJECTED·UNKNOWN)으로 답한 시도는 이만큼까지 (11V: NOT_SENT 는 안 셈)
 CANCEL_GAP_SEC = 30       # 11V: 보내지 않음(NOT_SENT: 유량·인증 등)이면 이 간격(초) 뒤 정산을 다시 돌릴 때 다시
 CANCEL_NOT_SENT_MAX = 10  # 11V: NOT_SENT 만 계속될 때의 안전 상한 (정산 다시 돌리기 횟수 안)
+CAP_BEFORE_OPEN = 10  # 11W P: 추세 매도 절대 상한 = 장 시작(stop_from) 이만큼(초) 전 (평소 08:59:50, 거래시간 변경일은 그날 시각표)
+CAP_CLOSE_AFTER = 50  # 11W P: 매수·손절 절대 상한 = 전송 마감(stop_send_until) + 이만큼(초) = 장 마감 동시호가 끝 10초 전 (평소 15:29:50)
 RATE_RETRIES = 3      # 11L: 유량 초과면 한 번의 보내기 안에서 간격(order_interval, 최소 1초)을 두고 다시 보내는 횟수 (거부 횟수와 따로)
 
 
@@ -195,7 +197,7 @@ class Broker:
     """키움 주문·계좌 TR. 주문은 classify() 결과 dict, 조회 실패는 NoResponse/QueryError"""
 
     ORDER_MAX_WAIT = 2.0  # 주문 TR 유량 대기 상한 (초). 넘으면 기다리지 않고 NOT_SENT (2차 확인 리뷰 4)
-    READ_MAX_WAIT = 5.0   # 11L: 조회 TR 의 공용 제한기 대기 상한 (초). 넘으면 조회 실패 (주 반복을 오래 붙잡지 않음)
+    READ_MAX_WAIT = 5.0   # 11L: 조회 TR 의 공용 제한기 대기 상한 (초). 넘으면 조회 실패 (주 반복을 오래 붙잡지 않음). 11W P: 실제 상한 = read_wait(tr)
 
     def __init__(self, client, allow_orders=False, env=None):
         """env: 이 클라이언트 토큰의 서버 (mock/prod) = 공용 호출 제한기(common.RateGate)의 키. 없으면 클라이언트 설정에서"""
@@ -214,6 +216,10 @@ class Broker:
         """11L: 이 TR 의 공용 제한기 최소 간격 (초)"""
         from common import RateGate
         return RateGate.interval(self.env, tr)
+
+    def read_wait(self, tr):
+        """11W P: 조회 TR 한 쪽의 제한기 대기 상한 = max(READ_MAX_WAIT, 그 TR 간격 x 2) (account 간격을 크게 잡아도 잇단 예수금 조회가 실패하지 않음)"""
+        return max(self.READ_MAX_WAIT, 2 * self.gap(tr))
 
     @contextlib.contextmanager
     def http_timeout(self, sec):
@@ -239,9 +245,10 @@ class Broker:
             # 11L: 프로세스 전체 공용 제한기 (TR 별 간격·토큰 단위). 대기 상한을 넘으면 조회 실패. 클라이언트 안 429 재시도는 끔
             # (유량 오류 = 조회 실패, 주 반복을 2·4·8초 붙잡지 않음, 다음 차례에 다시)
             from common import RateGate
-            if self._gate_here and RateGate.wait(self.env, tr, max_wait=self.READ_MAX_WAIT) is None:
-                raise NoResponse(f"{tr} {page + 1}페이지: 유량 제한기 대기 {self.READ_MAX_WAIT:.0f}초 넘음 (조회 실패, 보내지 않음)")
-            kw = {"retry_429": False, **({} if self._gate_here else {"max_wait": self.READ_MAX_WAIT}), **self._tkw()}
+            mw = self.read_wait(tr)
+            if self._gate_here and RateGate.wait(self.env, tr, max_wait=mw) is None:
+                raise NoResponse(f"{tr} {page + 1}페이지: 유량 제한기 대기 {mw:.0f}초 넘음 (조회 실패, 보내지 않음)")
+            kw = {"retry_429": False, **({} if self._gate_here else {"max_wait": mw}), **self._tkw()}
             try:
                 r = self.client.request(tr_code=tr, method="POST", path=path, json=body, cont_yn=cont, next_key=key, **kw)
             except TypeError:  # cont_yn 인자를 모르는 클라이언트
@@ -595,8 +602,11 @@ def stop_cycle(om, watch, positions, quote_fn, balance_fn, now, mismatch_seen=No
     send_end = wall() + send_budget if send_budget else None
     last = om.last_send_minute(now)
     if send_budget and last:  # 11U 보완 2: 그날 마지막 전송 분은 다음 분이 없음 -> 20초 상한 없이 전송 마감(stop_send_until)까지
-        send_end = wall() + max(0.0, (last - pd.Timestamp(om.clock())).total_seconds())
-    orders = om.send_duties({c: go[c] for c in queue}, duty_inputs(positions, queue, acct), kind_of, deadline=send_end, wall=wall)
+        # 11W P: 결정 시각(이 감시 시작)이 창 안이면 절대 상한(평소 15:29:50)까지 (계좌 조회 지연으로 마감을 넘겨도 버리지 않음)
+        cap = pd.Timestamp(f"{om.date()} {om.cap['close']}")
+        send_end = wall() + max(0.0, (cap - pd.Timestamp(om.clock())).total_seconds())
+    with om.decided(now):  # 11W P: 전송 시간창은 이 감시가 시작된 시각으로
+        orders = om.send_duties({c: go[c] for c in queue}, duty_inputs(positions, queue, acct), kind_of, deadline=send_end, wall=wall)
     om.send_left = [x["code"] for x in orders if x.get("deferred")]
     diff = None
     if acct is not None:
@@ -790,6 +800,10 @@ class OrderManager:
         self.send_left = []  # 11U: 지난 손절 감시에서 전송 순회 시간 상한으로 못 보낸 의무 종목 (다음 분에 먼저)
         self.alerted_unresolved = set()
         self.corrupt_alerted = False
+        self.decide_at = None  # 11W P: 이번 회차의 결정 시각 (HH:MM:SS, decided() 안에서만)
+        so, su = (pd.Timestamp(f"2000-01-01 {self.t[k]}") for k in ("stop_from", "stop_send_until"))
+        self.cap = {"trend": (so - pd.Timedelta(seconds=CAP_BEFORE_OPEN)).strftime("%H:%M:%S"),
+                    "close": (su + pd.Timedelta(seconds=CAP_CLOSE_AFTER)).strftime("%H:%M:%S")}
 
     @property
     def records(self):
@@ -803,12 +817,27 @@ class OrderManager:
 
     # ---------------------------------------------------------- 보내기
 
-    def in_window(self, window):
-        """window = (시작, 끝, 끝 포함 여부). 매 전송 직전에 확인 (Codex 26)"""
+    @contextlib.contextmanager
+    def decided(self, at):
+        """11W P: 이 안의 전송은 결정 시각 at (회차 시작: 손절 감시 시작·tick 시작) 으로 시간창을 판단 (in_window first)"""
+        old, self.decide_at = self.decide_at, pd.Timestamp(at).strftime("%H:%M:%S")
+        try:
+            yield
+        finally:
+            self.decide_at = old
+
+    def in_window(self, window, first=True):
+        """window = (시작, 끝, 끝 포함 여부[, 절대 상한]). 매 전송 직전에 확인 (Codex 26).
+        11W P: 지금 시각이 창 안이면 보냄 (예전과 같음). 창 밖이어도 이번 회차 결정 시각(decided)이 창 안이고 지금이 절대 상한 전이면 보냄
+        (계좌 조회 1.2초 간격 때문에 마감 직전 회차의 전송이 마감 뒤로 밀려 버려지지 않게). 한 종목의 첫 전송만 (first: 거부 1초 뒤·유량 재시도는 지금 시각 기준 그대로)"""
         if window is None:
             return True
+        inside = lambda h: window[0] <= h and (h <= window[1] if window[2] else h < window[1])  # noqa: E731
         h = self.hms()
-        return window[0] <= h and (h <= window[1] if window[2] else h < window[1])
+        if inside(h):
+            return True
+        cap = window[3] if len(window) > 3 else None
+        return bool(first and cap and self.decide_at and inside(self.decide_at) and h < cap)
 
     def _send(self, stage, side, code, qty, price, trde_tp, kind, reason, assumed_kind, fn, retry_now, extra=None, window=None, blocking=True):
         """주문 의도 선기록 -> 보내기 -> 결과 기록. retry_now: REJECTED 면 1초 뒤 바로 1회 더 (매수·추세 매도).
@@ -829,16 +858,19 @@ class OrderManager:
             blk = self.store.blocking(d, code, side=side)
             if blk is not None:
                 return {"skipped": f"같은 날 {side} 주문 의도 {blk['intent_id']} 가 {blk['status']} — 다시 보내지 않음", "code": code}
-        rate_waits = 0
+        rate_waits, first = 0, True
         while True:
-            if not self.in_window(window):
-                return {"skipped": f"시간창 밖 ({self.hms()}, {window[0]} ~ {window[1]}) — 보내지 않음", "code": code}
+            if not self.in_window(window, first):
+                dec = f", 결정 {self.decide_at}" if self.decide_at else ""
+                cap = f", 절대 상한 {window[3]}" if len(window) > 3 else ""
+                return {"skipped": f"시간창 밖 ({self.hms()}{dec}, {window[0]} ~ {window[1]}{cap}) — 보내지 않음", "code": code}
             n = self.store.rejected_count(d, code, stage)
             if MAX_ATTEMPTS[stage] is not None and n >= MAX_ATTEMPTS[stage]:
                 return {"skipped": f"{stage} 시도 {n}회 (최대 {MAX_ATTEMPTS[stage]}) — 더 보내지 않음", "code": code}
             it = self.store.add(date=d, stage=stage, side=side, code=code, qty=int(qty), price=price, trde_tp=trde_tp, attempt=n + 1,
                                 kind=kind, reason=reason, assumed_kind=assumed_kind, **(extra or {}))
-            self.b.guard = (lambda: self.in_window(window))  # 2차 확인 리뷰 4: 유량 대기가 끝난 뒤 보내기 바로 앞에서 다시 확인
+            self.b.guard = (lambda f=first: self.in_window(window, f))  # 2차 확인 리뷰 4: 유량 대기가 끝난 뒤 보내기 바로 앞에서 다시 확인
+            first = False  # 11W P: 이 뒤 다시 보내기(유량·거부 1초 뒤)는 지금 시각 기준
             try:
                 res = fn()
             except Exception as e:  # noqa: BLE001  (보내는 함수 자체의 예외는 아래와 같이 UNKNOWN)
@@ -1014,12 +1046,15 @@ class OrderManager:
                 out.append({"skipped": "증거금 부족(백테스트는 매수)", "code": p["code"], "need": need, "left": left})
                 continue
             now = self.hms()
-            if not (self.t["buy_from"] <= now < self.t["no_new_order_after"]):  # 11L 보완 2: 매수 전송은 15:21 부터 15:28 전까지 하나 (동시호가 = 종가 체결)
-                out.append({"skipped": f"보내지 않음 (시각 {now}, 보내는 시각 {self.t['buy_from']} ~ {self.t['no_new_order_after']} 전)", "code": p["code"]})
+            win = (self.t["buy_from"], self.t["no_new_order_after"], False, self.cap["close"])
+            if not self.in_window(win):  # 11L 보완 2: 매수 전송은 15:21 부터 15:28 전까지 하나 (동시호가 = 종가 체결). 11W P: 결정 시각 기준 + 절대 상한
+                dec = f", 결정 {self.decide_at}" if self.decide_at else ""
+                out.append({"skipped": f"보내지 않음 (시각 {now}{dec}, 보내는 시각 {self.t['buy_from']} ~ {self.t['no_new_order_after']} 전, "
+                                       f"절대 상한 {self.cap['close']})", "code": p["code"]})
                 continue
             r = self._send("buy", "buy", p["code"], p["qty"], p["limit_price"], "0", kind, buy_label(kind), "buy",
                            lambda p=p: self.b.buy_limit(p["code"], p["qty"], p["limit_price"]), retry_now=True,
-                           window=(self.t["buy_from"], self.t["no_new_order_after"], False),
+                           window=win,
                            extra={"pre_qty": int((pre_qty or {}).get(p["code"], 0))} if pre_qty is not None else None)
             out.append(r)
             if left is not None and r.get("status") in (ACCEPTED, UNKNOWN):
@@ -1098,9 +1133,9 @@ class OrderManager:
         거부 횟수 상한 없음 (retry_wait 로 간격만 늘림). 한 종목은 한 분에 한 번. 11U: deadline(wall() 기준)이 지나면 남은 종목은 보내지 않고
         {deferred, code} (다음 분에 다시)"""
         now = self.hms()
-        if not (self.t["stop_from"] <= now < self.t["stop_send_until"]):
+        win = (self.t["stop_from"], self.t["stop_send_until"], False, self.cap["close"])
+        if not self.in_window(win):  # 11W P: 결정 시각(손절 감시 시작) 기준 + 절대 상한
             return []
-        win = (self.t["stop_from"], self.t["stop_send_until"], False)
         auction = {"closing_auction": True} if now >= self.t["stop_until"] else {}
         out = []
         for c, du in duties.items():
@@ -1134,16 +1169,15 @@ class OrderManager:
     def trend_sells(self, targets, held, kind_of=lambda c: "본래"):
         """targets: 다음 날 시가 매도 목록 (추세 매도·전날 남은 매도 의무). 08:30 ~ 08:59 시장가, 거부면 1초 뒤 1회.
         held = duty_inputs (도구·시험은 계좌 보유 {qty, sellable}). 못 판 것·남은 수량은 09:00 이후 send_duties 가 맡음"""
-        now = self.hms()
-        if not (self.t["trend_sell_from"] <= now <= self.t["trend_sell_until"]):
+        win = (self.t["trend_sell_from"], self.t["trend_sell_until"], True, self.cap["trend"])
+        if not self.in_window(win):  # 11W P: 결정 시각(tick 시작) 기준 + 절대 상한 (장 시작 전)
             return []
         out = []
         for c in dict.fromkeys(list(targets)):
             h = held.get(c)
             if not h:
                 continue
-            out.append(self.duty_sell("trend_sell", c, h, kind_of(c), "추세 매도 (전날 종가 < 20일선, 또는 전날 남은 매도", "open",
-                                      (self.t["trend_sell_from"], self.t["trend_sell_until"], True), True))
+            out.append(self.duty_sell("trend_sell", c, h, kind_of(c), "추세 매도 (전날 종가 < 20일선, 또는 전날 남은 매도", "open", win, True))
         return out
 
     # ---------------------------------------------------------- 15:35 확인 (랜덤엔드)

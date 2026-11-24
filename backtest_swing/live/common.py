@@ -392,13 +392,20 @@ def floor_tick(p: float) -> int:
 
 
 ORDER_TRS_ALL = {"kt10000", "kt10001", "kt10003"}
+# 11W O: 키움 2026-11-09 공지 계좌 TR 유량 대상 (초당 1회). 상주가 쓰는 것은 kt00018(잔고)·kt00001(예수금) 둘 (ka10075·ka10076 은 대상 아님)
+ACCOUNT_TRS = {"kt00001", "kt00002", "kt00003", "kt00004", "kt00005", "kt00007", "kt00008", "kt00009", "kt00013", "kt00015", "kt00016",
+               "kt00017", "kt00018", "kt50020", "kt50021", "kt50030", "kt50031", "kt50032", "kt50075"}
+ACCOUNT_GAP = 1.2  # 초당 1회 -> 1.2초 (여유)
 
 
 class RateGate:
     """11L: 프로세스 전체 공용 키움 호출 제한기 (TR 별 최소 간격, 토큰(서버) 단위). 모든 Caller·Broker 호출이 지난다 (스레드 안전).
-    limits = {"mock": {"same_tr": 1.2}, "prod": {"order": 0.25, "query": 0.25, "kt00018": 0.5}} (설정 rate_limits, 상주 프로그램이 run 에서 켬).
+    limits = {"mock": {"same_tr": 1.2, "account": 1.2}, "prod": {"order": 0.25, "query": 0.25, "account": 1.2}} (설정 rate_limits, 상주 프로그램이 run 에서 켬).
       mock: 같은 TR 사이 same_tr 초 (키움 모의: TR 1개당 초당 1회, 주문·조회 모두)
-      prod: 주문 TR 끼리 order 초, 조회 TR 끼리 query 초 (키움 실전: 주문·조회 각각 초당 5회 -> 4회), kt00018 끼리 따로 (초당 2회)
+      prod: 주문 TR 끼리 order 초, 조회 TR 끼리 query 초 (키움 실전: 주문·조회 각각 초당 5회 -> 4회)
+      11W O: 계좌 TR(ACCOUNT_TRS, 키움 2026-11-09 공지 "국내주식 계좌 TR 초당 5회 -> 1회", 11-12 18:00 적용) 은 TR 별인지 합산인지 불명확 ->
+        대상 전체를 공용 키 (env, "account") 하나로 묶어 max(설정 account, ACCOUNT_GAP) 초 (설정이 낮춰도 1.2 초 아래로 안 감). 실전은 이 키만
+        (query·TR 이름 키(예전 kt00018 0.5) 안 씀), 모의는 같은 TR same_tr 도 그대로. 그 env 의 제한이 꺼져 있으면(빈 dict) 대기 0 (시험·도구)
     예약 방식: 잠금 안에서 다음 빈 시각을 예약하고 잠금 밖에서 그때까지 잠 (긴 대기가 다른 TR 을 막지 않음, 먼저 온 순서). 꺼져 있으면(limits 비어 있음) 대기 0"""
 
     lock = threading.Lock()
@@ -424,6 +431,10 @@ class RateGate:
         out = []
         if "same_tr" in lim:
             out.append(((env, tr), float(lim["same_tr"])))
+        if tr in ACCOUNT_TRS:  # 11W O: 계좌 TR 은 공용 묶음 하나 (실전 query·TR 이름 키는 안 씀, 예전 config 의 prod kt00018 0.5 가 남아 있어도)
+            if lim:
+                out.append(((env, "account"), max(float(lim.get("account") or 0.0), ACCOUNT_GAP)))
+            return out
         cat = "order" if tr in ORDER_TRS_ALL else "query"
         if cat in lim:
             out.append(((env, cat), float(lim[cat])))

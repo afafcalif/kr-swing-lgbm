@@ -47,40 +47,40 @@ class MBase(Base):
         return [ln for ln in text.split("\n") if ln.strip().startswith(head)]
 
 
-# ---------------------------------------------------------------- 1 장중 보유 = 매 분 계좌 (11-09 실측: 08:30 추세 매도로 판 990006 이 남음)
+# ---------------------------------------------------------------- 1 장중 보유 = 매 분 계좌 (11-09 실측: 08:30 추세 매도로 판 990007 이 남음)
 
 class TodaySold(MBase):
     def setUp(self):
         super().setUp()
         self.clk.t = pd.Timestamp("2026-11-09 08:29:00")
         self.state("2026-11-06", settlement={"d2": 18_000_000.0, "equity": 28_412_350.0, "time": "15:40:12",
-                                             "cur_price": {"990005": 40_800.0, "990006": 28_500.0}})
+                                             "cur_price": {"990005": 40_800.0, "990007": 28_500.0}})
         P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237, kind="점검용"),
-                                           "990006": held(9, 30_000, 27_000, kind="점검용", trend_sell_next_open=True)},
-                                  "next_open_sells": {"990006": {"since": "2026-11-06", "attempts": 0}}, "trade_seq": 2})
-        self.fk.balance_rows = [bal_row("990005", 24, avg=41_200), bal_row("990006", 9, avg=30_000)]
-        self.fk.auto_fill["990006"] = 28_000                                    # 시장가 매도는 접수 즉시 체결 (가짜 서버)
+                                           "990007": held(9, 30_000, 27_000, kind="점검용", trend_sell_next_open=True)},
+                                  "next_open_sells": {"990007": {"since": "2026-11-06", "attempts": 0}}, "trade_seq": 2})
+        self.fk.balance_rows = [bal_row("990005", 24, avg=41_200), bal_row("990007", 9, avg=30_000)]
+        self.fk.auto_fill["990007"] = 28_000                                    # 시장가 매도는 접수 즉시 체결 (가짜 서버)
 
     def run_morning(self):
         res = self.started("08:30:00", live=False)
-        res.om.trend_sells(["990006"], {"990006": {"file_qty": 9, "acct": {"qty": 9, "sellable": 9}}}, kind_of=lambda c: "점검용")
+        res.om.trend_sells(["990007"], {"990007": {"file_qty": 9, "acct": {"qty": 9, "sellable": 9}}}, kind_of=lambda c: "점검용")
         self.clk.at("09:43:00")
-        self.quotes.update({"990005": 40_550.0, "990006": 28_050.0})
-        res.stop_minute()                                                       # 계좌: 990006 없음 (positions.json 은 15:40 까지 그대로 9주)
+        self.quotes.update({"990005": 40_550.0, "990007": 28_050.0})
+        res.stop_minute()                                                       # 계좌: 990007 없음 (positions.json 은 15:40 까지 그대로 9주)
         return res
 
     def test_sold_today_out_of_holdings_and_cash_estimated(self):
         res = self.run_morning()
-        self.assertEqual(res.positions()["held"]["990006"]["qty"], 9)          # 장부는 그대로 (15:40 에 반영)
+        self.assertEqual(res.positions()["held"]["990007"]["qty"], 9)          # 장부는 그대로 (15:40 에 반영)
         v = res.query_view()
         h, pn = TC.holdings_text(v), TC.pnl_text(v)
         held_part, sold_part = h.split("[오늘 매도]")
         self.assertIn("[보유] 1종목 · 시세 09:43", h)
-        self.assertNotIn("990006", held_part)                                   # 예전: 보유에 9주로 남음
+        self.assertNotIn("990007", held_part)                                   # 예전: 보유에 9주로 남음
         self.assertIn("990005", held_part)
         self.assertIn("24주 · 평균 41,200 → 현재 40,550 (-1.6%)", held_part)
         self.assertIn("손절가 38,237까지 -5.7%", held_part)
-        self.assertIn("990006", sold_part)
+        self.assertIn("990007", sold_part)
         self.assertIn("9주 · 추세 매도 · 점검용 · 체결 확인 전", sold_part)
         self.assertIn(f"대금 약 {9 * 28_050:,.0f} (추정, 시세 09:43)", sold_part)
         self.assertIn("계좌 09:43 (매 분 손절 감시)", h)
@@ -88,7 +88,7 @@ class TodaySold(MBase):
         amt = 9 * 28_050
         cash = 18_000_000.0 + amt - P.kiwoom_fee(amt, rate) - P.kiwoom_tax(amt, tax)
         stock = 24 * 40_550
-        self.assertEqual(self.lines(pn, "총자산")[0].split()[-1], f"{cash + stock:,.0f}")   # 990006 은 주식이 아니라 현금(추정) 쪽
+        self.assertEqual(self.lines(pn, "총자산")[0].split()[-1], f"{cash + stock:,.0f}")   # 990007 은 주식이 아니라 현금(추정) 쪽
         self.assertEqual(self.lines(pn, "현금")[0].split()[1:], [f"{cash:,.0f}", "(추정)"])
         self.assertEqual(self.lines(pn, "주식")[0].split()[-1], f"{stock:,.0f}")
         self.assertEqual(self.lines(pn, "보유 평가손익")[0].split()[-1], f"{24 * (40_550 - 41_200):+,.0f}")
@@ -99,11 +99,11 @@ class TodaySold(MBase):
         self.assertIn("오늘 매도 1종목 대금은 현금 쪽 (체결 확인 전 추정)", pn)
         td = TC.today_text(v)                                                   # 종목 이름은 환경마다 (목록 파일) 달라 빼고 확인
         self.assertIn("08:30:00 추세 매도 점검용\n", td)
-        self.assertIn(" 990006 9주 시장가\n  ACCEPTED · 체결 확인 전", td)
+        self.assertIn(" 990007 9주 시장가\n  ACCEPTED · 체결 확인 전", td)
 
     def test_after_fill_check_exact_amount(self):
         res = self.run_morning()
-        it = [r for r in res.om.records if r["code"] == "990006"][0]
+        it = [r for r in res.om.records if r["code"] == "990007"][0]
         res.om.store.update(it, filled_qty=9, fill_price=28_000, fill_status="체결")   # 15:35 체결 확인 뒤
         v = res.query_view()
         h, pn = TC.holdings_text(v), TC.pnl_text(v)
@@ -120,7 +120,7 @@ class TodaySold(MBase):
         """09:00 전 (계좌 조회 전): 추세 매도 주문은 체결 전 -> 보유에 '매도 주문 중'"""
         self.fk.auto_fill.clear()
         res = self.started("08:30:00", live=False)
-        res.om.trend_sells(["990006"], {"990006": {"file_qty": 9, "acct": {"qty": 9, "sellable": 9}}}, kind_of=lambda c: "점검용")
+        res.om.trend_sells(["990007"], {"990007": {"file_qty": 9, "acct": {"qty": 9, "sellable": 9}}}, kind_of=lambda c: "점검용")
         self.clk.at("08:40:00")
         h = TC.holdings_text(res.query_view())
         self.assertIn("[보유] 2종목", h)
@@ -135,14 +135,14 @@ class PriceFallback(MBase):
     def holiday(self, settle_px):
         self.clk.t = pd.Timestamp("2026-11-08 10:00:00")                       # 일요일
         self.state("2026-11-06", settlement={"d2": 20_000_000.0, "equity": 29_000_000.0, "time": "15:40:12", "cur_price": settle_px})
-        P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237), "990006": held(9, 30_000, 27_000)}, "trade_seq": 2})
+        P.save(self.R.POSITIONS, {"held": {"990005": held(24, 41_200, 38_237), "990007": held(9, 30_000, 27_000)}, "trade_seq": 2})
         res = self.resident()
         res.day = self.R.new_day(self.clk(), clock=self.clk)
         res.day.mark("holiday", {"weekday": 6})
         return res
 
     def test_settlement_price_then_unknown(self):
-        res = self.holiday({"990005": 40_800.0})                                # 990006 은 어디에도 현재가 없음
+        res = self.holiday({"990005": 40_800.0})                                # 990007 은 어디에도 현재가 없음
         v = res.query_view()
         h, pn = TC.holdings_text(v), TC.pnl_text(v)
         self.assertIn("24주 · 평균 41,200 → 현재 40,800 (-1.0%)", h)
@@ -151,7 +151,7 @@ class PriceFallback(MBase):
         self.assertIn("손절가 27,000까지 모름", h)
         self.assertEqual(self.lines(pn, "보유 평가손익")[0].split()[-1], "모름")    # 예전: +0
         self.assertEqual(self.lines(pn, "총자산")[0].split()[-1], "모름")
-        self.assertIn("현재가 모름 ['990006']", pn)
+        self.assertIn("현재가 모름 ['990007']", pn)
 
     def test_daily_close_fills_missing(self):
         res = self.holiday({"990005": 40_800.0})
@@ -164,7 +164,7 @@ class PriceFallback(MBase):
 
     def test_yesterday_quote_not_used_as_today(self):
         """상주가 날을 넘겨 켜져 있으면 view 에 지난 날 시세가 남음 -> 오늘 시세로 쓰지 않고 정산 현재가"""
-        res = self.holiday({"990005": 40_800.0, "990006": 28_500.0})
+        res = self.holiday({"990005": 40_800.0, "990007": 28_500.0})
         res.view = {"quotes": {"990005": {"px": 1.0, "t": "15:28:00", "d": "2026-11-06"}},
                     "acct": {"t": "15:28:00", "d": "2026-11-06", "holdings": {"990005": {"qty": 99, "avg_price": 1.0, "cur_price": 1.0}}}}
         h = TC.holdings_text(res.query_view())

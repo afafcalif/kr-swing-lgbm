@@ -27,7 +27,7 @@ import quotes as Q  # noqa: E402
 import telecmd as TC  # noqa: E402
 
 TOKEN, CHAT = "1234" + "56789:" + "AA" + "x" * 30, "555"  # 가짜 (파일에 토큰 모양 글자를 남기지 않게 이어 붙임)
-POS = {"990010": {"qty": 28, "trade_id": "990010-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래",
+POS = {"990011": {"qty": 28, "trade_id": "990011-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래",
                   "avg_price": 31000.0, "entry_price": 31000.0},
        "005930": {"qty": 10, "trade_id": "005930-2026-10-21-2", "entry_date": "2026-10-21", "stop_price": 50000.0, "kind": "점검용",
                   "avg_price": 52000.0}}
@@ -73,10 +73,10 @@ class BotBase(Base):
 class Commands(BotBase):
     def started_with_holdings(self):
         P.save(self.R.POSITIONS, {"held": json.loads(json.dumps(POS)), "next_open_sells": {}, "trade_seq": 2})
-        self.fk.balance_rows = [bal_row("990010", 28, avg=31000, sellable=28), bal_row("005930", 10, avg=52000, sellable=10)]
+        self.fk.balance_rows = [bal_row("990011", 28, avg=31000, sellable=28), bal_row("005930", 10, avg=52000, sellable=10)]
         self.prev_state(steps=("after_close",), settlement={"d2": 30_000_000.0, "equity": 31_388_000.0})
         res = self.started("10:00:00", live=False)
-        self.quotes.update({"990010": 33000.0, "005930": 51000.0})
+        self.quotes.update({"990011": 33000.0, "005930": 51000.0})
         res.stop_minute()                                                       # 매 분 손절 감시가 받은 시세·계좌를 남김
         return res
 
@@ -106,7 +106,7 @@ class Commands(BotBase):
         b.poll_once()
         self.assertEqual((len(self.fk.calls), n_snap[0]), (n_calls, 0))         # 키움 새 호출 없음 (시세·계좌·주문 모두)
         h, td, st, pn, hp = [t for _, t in self.tg.sent]
-        self.assertIn("990010", h)
+        self.assertIn("990011", h)
         self.assertIn("28주 · 평균 31,000 → 현재 33,000 (+6.5%)\n  손절가 30,000까지 -9.1%\n  진입 10-20 · 전략", h)   # 11W M 형식
         held_part, sold_part = h.split("[오늘 매도]")
         self.assertNotIn("005930", held_part)                                   # 11W M: 오늘 판 종목은 보유에서 뺌 (예전: 장부 10주로 남음)
@@ -123,7 +123,7 @@ class Commands(BotBase):
         exp = 510000 - 520000 - P.kiwoom_fee(510000, rate) - P.kiwoom_tax(510000, tax) - P.kiwoom_fee(520000, rate)
         line = lambda head: [x for x in pn.split("\n") if x.strip().startswith(head)][0].split()  # noqa: E731
         self.assertEqual(line("오늘 실현")[2], f"{exp:+,.0f}")
-        # 총자산 = 전 거래일 D+2 + 오늘 체결(매도) - 비용 + 보유 990010 28 x 33,000 (11W M: 오늘 판 005930 은 주식에서 빠지고 대금이 현금 쪽)
+        # 총자산 = 전 거래일 D+2 + 오늘 체결(매도) - 비용 + 보유 990011 28 x 33,000 (11W M: 오늘 판 005930 은 주식에서 빠지고 대금이 현금 쪽)
         cash = P.expected_cash(30_000_000.0, [r for r in res.om.records if r.get("filled_qty")], 2026, commission=rate)[0]
         eq = cash + 28 * 33000
         self.assertEqual(line("총자산")[-1], f"{eq:,.0f}")
@@ -157,7 +157,7 @@ class Commands(BotBase):
         v["day"]["errors"].append("x")
         v["view"]["quotes"].clear()
         self.assertEqual(json.dumps(res.day.s, sort_keys=True, default=str), before)
-        self.assertIn("990010", res.view["quotes"])
+        self.assertIn("990011", res.view["quotes"])
 
 
 class MessageAgeEpoch(unittest.TestCase):
@@ -282,10 +282,10 @@ class LogMixin:
 class RecordsB(LogMixin, Base):
     def test_b1_summary_total_change_and_realized(self):
         P.save(self.R.POSITIONS, {"held": json.loads(json.dumps(POS)), "next_open_sells": {}, "trade_seq": 2})
-        self.fk.balance_rows = [bal_row("005930", 10, avg=52000, sellable=10)]       # 990010 다 팔림
+        self.fk.balance_rows = [bal_row("005930", 10, avg=52000, sellable=10)]       # 990011 다 팔림
         self.prev_state(steps=("after_close",), settlement={"d2": 30_000_000.0, "equity": 31_388_000.0})
         res = self.started("15:40:10", live=False)
-        self.filled_sell(res.om, code="990010", qty=28, price=33000, stage="trend_sell")
+        self.filled_sell(res.om, code="990011", qty=28, price=33000, stage="trend_sell")
         res.settle()
         st = res.day.s["settlement"]
         rate, tax = self.R.commission_rate(), self.R.sb_tax(2026)
@@ -344,9 +344,9 @@ class RecordsB(LogMixin, Base):
         saved = (self.R.base_probe_compare, Q.snapshot, self.R.sd.universe_codes)
         self.addCleanup(lambda: (setattr(self.R, "base_probe_compare", saved[0]), setattr(Q, "snapshot", saved[1]),
                                  setattr(self.R.sd, "universe_codes", saved[2])))
-        self.R.sd.universe_codes = lambda *a, **k: ["990010"]                      # 저장소 data 를 읽지 않게
+        self.R.sd.universe_codes = lambda *a, **k: ["990011"]                      # 저장소 data 를 읽지 않게
         self.R.base_probe_compare = lambda pdir, day: n.append(day) or {}
-        Q.snapshot = lambda caller, codes, **k: (pd.DataFrame({"stk_cd": ["990010"], "base_pric": [1.0]}), None, {"returned": 1, "codes": 1, "seconds": 0})
+        Q.snapshot = lambda caller, codes, **k: (pd.DataFrame({"stk_cd": ["990011"], "base_pric": [1.0]}), None, {"returned": 1, "codes": 1, "seconds": 0})
         res._base_probe(res.day.date, "08:00:00")
         self.assertEqual(n, [])                                                  # 예전: 08:00 회차도 KRX 대조
         res._base_probe(res.day.date, "08:20:00")
@@ -460,34 +460,34 @@ class UniverseC1(Catch):
         self.assertEqual(cmds, ["run", "universe"])                                 # 예전: 모델이 있으면 끝 (종목 목록 그대로)
 
 
-POS2 = {"990010": {"qty": 28, "trade_id": "990010-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래", "avg_price": 31000.0}}
+POS2 = {"990011": {"qty": 28, "trade_id": "990011-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래", "avg_price": 31000.0}}
 
 
 class QtyReviewC2(Base):
     def setup_prev_partial_stop(self, review=False):
         pos = {"held": json.loads(json.dumps(POS2)), "next_open_sells": {}, "trade_seq": 1, "qty_synced": {"date": "2026-10-22", "time": "15:41:00", "by": "15:40"}}
         if review:
-            pos["held"]["990010"]["qty"] = 18
-            pos["held"]["990010"]["qty_review"] = {"date": "2026-10-26", "at": "09:00:00", "where": "장중 손절 감시", "file_qty": 28, "account_qty": 18,
+            pos["held"]["990011"]["qty"] = 18
+            pos["held"]["990011"]["qty_review"] = {"date": "2026-10-26", "at": "09:00:00", "where": "장중 손절 감시", "file_qty": 28, "account_qty": 18,
                                                    "stop": 30000.0, "synced": "2026-10-22"}
         P.save(self.R.POSITIONS, pos)
         ip = os.path.join(self.tmp, "intents", "2026-10-23.json")                   # 전날 일부 손절 (10주) — 15:40 갱신 중 종료로 장부는 28주 그대로
         os.makedirs(os.path.dirname(ip), exist_ok=True)
-        C.atomic_json(ip, [{"intent_id": "2026-10-23-stop-990010-1", "date": "2026-10-23", "stage": "stop", "side": "sell", "code": "990010", "qty": 10,
+        C.atomic_json(ip, [{"intent_id": "2026-10-23-stop-990011-1", "date": "2026-10-23", "stage": "stop", "side": "sell", "code": "990011", "qty": 10,
                             "status": O.ACCEPTED, "filled_qty": 10, "fill_price": 29500}])
-        self.fk.balance_rows = [bal_row("990010", 18, avg=31000, sellable=18)]
+        self.fk.balance_rows = [bal_row("990011", 18, avg=31000, sellable=18)]
 
     def test_c2_explained_by_intents_since_synced_no_review(self):
         """H 로 바꿈: 계좌가 장부보다 적으면 장중 수동 확인 없음·장부 그대로 (맞춤은 확정 시점), 매도는 있는 만큼"""
         self.setup_prev_partial_stop()
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertNotIn("qty_review", p)                                           # 예전: 수동 확인 -> 손절 멈춤
         self.assertEqual(p["qty"], 28)                                              # 11W H: 장중에는 장부를 맞추지 않음 (F: 18 로 맞춤)
         self.assertFalse(any("[수동 확인 필요]" in a for a in self.alerts))
-        self.quotes["990010"] = 29000.0
+        self.quotes["990011"] = 29000.0
         self.clk.at("10:01:00")
         res.stop_minute()
         s = sends(self.fk, "kt10001")
@@ -497,9 +497,9 @@ class QtyReviewC2(Base):
         """H 로 바꿈: 자동 해제(C2·F qty_after) 없앰 — 걸린 수동 확인은 사람이 지우거나 손절가를 고칠 때까지"""
         self.setup_prev_partial_stop(review=True)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 29000.0
+        self.quotes["990011"] = 29000.0
         res.stop_minute()
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         self.assertFalse(any(a.startswith("[수동 확인 자동 해제]") for a in self.alerts))
         self.assertEqual(sends(self.fk, "kt10001"), [])
 
@@ -508,14 +508,14 @@ class QtyReviewC2(Base):
         self.setup_prev_partial_stop()
         os.remove(os.path.join(self.tmp, "intents", "2026-10-23.json"))             # 설명할 의도 없음 (병합 등)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
-        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         self.prev_state(steps=("settle",))
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
 
 class QtyNumericD(Base):
@@ -523,11 +523,11 @@ class QtyNumericD(Base):
 
     def run_minute(self, acct_qty):
         QtyReviewC2.setup_prev_partial_stop(self)                                    # 어제 매도 의도 10주, 장부 28주
-        self.fk.balance_rows = [bal_row("990010", acct_qty, avg=31000, sellable=acct_qty)]
+        self.fk.balance_rows = [bal_row("990011", acct_qty, avg=31000, sellable=acct_qty)]
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
-        return jl_path(self.R.POSITIONS)["held"]["990010"]
+        return jl_path(self.R.POSITIONS)["held"]["990011"]
 
     def test_d_split_after_partial_sell_is_review(self):
         p = self.run_minute(56)                                                     # 분할 (수량 두 배)
@@ -546,27 +546,27 @@ class QtyNumericD(Base):
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()                                                           # 확정 시점: 28 - 10 != 13 -> 수동 확인
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_d_existing_review_not_cleared_for_split(self):
         QtyReviewC2.setup_prev_partial_stop(self, review=True)
         pos = jl_path(self.R.POSITIONS)
-        pos["held"]["990010"]["qty"] = 56
-        pos["held"]["990010"]["qty_review"]["account_qty"] = 56
+        pos["held"]["990011"]["qty"] = 56
+        pos["held"]["990011"]["qty_review"]["account_qty"] = 56
         P.save(self.R.POSITIONS, pos)
-        self.fk.balance_rows = [bal_row("990010", 56, avg=31000, sellable=56)]
+        self.fk.balance_rows = [bal_row("990011", 56, avg=31000, sellable=56)]
         res = self.started("10:00:00", live=False)
         res.stop_minute()
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_d_morning_recovery_split_is_review(self):
         QtyReviewC2.setup_prev_partial_stop(self)
-        self.fk.balance_rows = [bal_row("990010", 56, avg=15500, sellable=56)]
+        self.fk.balance_rows = [bal_row("990011", 56, avg=15500, sellable=56)]
         self.prev_state(steps=("settle",))                                          # 10-23 정산 안 끝남 (15:40 갱신 중 종료) -> 아침 복구 대상
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertIn("qty_review", p)                                              # <커밋>: 매도 의도가 있어 fill_missing 이 56주로 확정
         self.assertEqual(p["stop_price"], 30000.0)
         self.assertTrue(any("[수동 확인 필요]" in a and "아침 복구" in a for a in self.alerts))
@@ -577,7 +577,7 @@ class QtyNumericD(Base):
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertNotIn("qty_review", p)
         self.assertEqual(p["qty"], 18)
 
@@ -585,21 +585,21 @@ class QtyNumericD(Base):
 class AcPositionsC3(Base):
     def test_c3_retry_keeps_manual_edits(self):
         held = json.loads(json.dumps(POS2))
-        held["990010"]["qty_review"] = {"date": "2026-10-26", "file_qty": 20, "account_qty": 28, "stop": 30000.0}
+        held["990011"]["qty_review"] = {"date": "2026-10-26", "file_qty": 20, "account_qty": 28, "stop": 30000.0}
         held["005930"] = {"qty": 10, "trade_id": "005930-2026-10-21-2", "entry_date": "2026-10-21", "stop_price": 50000.0, "kind": "본래"}
         P.save(self.R.POSITIONS, {"held": held, "next_open_sells": {}, "trade_seq": 2})
         res = self.c3res = self.started("15:40:10", live=False)
-        res.day.set("settlement", {"account": {"990010": 28, "005930": 10}, "avg_price": {"990010": 31000.0, "005930": 52000.0}})
+        res.day.set("settlement", {"account": {"990011": 28, "005930": 10}, "avg_price": {"990011": 31000.0, "005930": 52000.0}})
         with self.assertRaises(self.R.S.StepFailed):                               # 005930 15:30 1분봉 없음 -> 다시
             res.ac_positions()
         pos = jl_path(self.R.POSITIONS)                                             # 사람이 표시를 지우고 손절가를 고침
-        pos["held"]["990010"].pop("qty_review")
-        pos["held"]["990010"]["stop_price"] = 29000.0
+        pos["held"]["990011"].pop("qty_review")
+        pos["held"]["990011"]["stop_price"] = 29000.0
         P.save(self.R.POSITIONS, pos)
         self.clk.at("15:41:10")
         with self.assertRaises(self.R.S.StepFailed):
             res.ac_positions()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertNotIn("qty_review", p)                                           # 예전: 기준 장부로 덮어 되돌아감
         self.assertEqual(p["stop_price"], 29000.0)
         self.assertTrue(res.day.s.get("ac_positions_manual"))
@@ -610,7 +610,7 @@ class LateSummaryC4(Base):
         res = self.started("16:31:00", live=False)
         d = res.day
         snap = os.path.join(self.tmp, "snap.parquet")
-        pd.DataFrame({"p_code": ["990010"]}).to_parquet(snap, index=False)
+        pd.DataFrame({"p_code": ["990011"]}).to_parquet(snap, index=False)
         d.set("live", {"snap_file": snap, "plan": [], "kind": "본래", "filter": {"filter_ok": True}})
         d.set("buy_decision", {"time": "15:21:00", "new_buy_ok": True, "reason": "", "buy_block": []})
         d.set("settlement", {"account": {}, "d2": 30_000_000.0})
@@ -682,7 +682,7 @@ class FeeC6(Base):
 class DocsC7(Base):
     def test_stop_audit_10bp(self):
         res = self.started("15:40:10", live=False)
-        it = self.filled_sell(res.om, code="990010", qty=28, price=29950, stage="stop")
+        it = self.filled_sell(res.om, code="990011", qty=28, price=29950, stage="stop")
         res.om.store.update(it, stop_price=30000.0, first_seen={"time": "10:00:00", "price": 29990.0})
         a = res.stop_audit()
         self.assertEqual((a[0]["diff_bp"], a[0]["worse_10bp"]), (-16.7, True))
@@ -823,7 +823,7 @@ class AcPositionsE2(Base):
             self.clk.at(k)
             with self.assertRaises(self.R.S.StepFailed):
                 self.c3res.ac_positions()
-            p = jl_path(self.R.POSITIONS)["held"]["990010"]
+            p = jl_path(self.R.POSITIONS)["held"]["990011"]
             self.assertNotIn("qty_review", p, k)                                    # <커밋>: 기준 장부 값으로 되돌아감
             self.assertEqual(p["stop_price"], 29000.0, k)
 
@@ -833,17 +833,17 @@ class AcPositionsG2(Base):
         P.save(self.R.POSITIONS, {"held": json.loads(json.dumps(POS2)), "next_open_sells": {}, "trade_seq": 1})
         res = self.started("15:40:10", live=False)
         self.filled_buy(res.om, code="000660", qty=10, price=31000)                 # 오늘 신규 매수
-        res.day.set("settlement", {"account": {"990010": 28, "000660": 10}, "avg_price": {"990010": 31000.0, "000660": 31000.0}})
+        res.day.set("settlement", {"account": {"990011": 28, "000660": 10}, "avg_price": {"990011": 31000.0, "000660": 31000.0}})
         self.cv["000660"] = {"close": 31000}
         self.judged["000660"] = {"close": 31000.0, "stop": 29000.0, "trend": False, "basis": "수정주가 일봉"}
-        with self.assertRaises(self.R.S.StepFailed):                               # 990010 15:30 1분봉 없음 -> 첫 갱신 실패
+        with self.assertRaises(self.R.S.StepFailed):                               # 990011 15:30 1분봉 없음 -> 첫 갱신 실패
             res.ac_positions()
         self.assertEqual(jl_path(self.R.POSITIONS)["held"]["000660"]["stop_price"], 29000.0)
         pos = jl_path(self.R.POSITIONS)                                             # 사람이 새 거래 손절가를 고침
         pos["held"]["000660"]["stop_price"] = 27000.0
         P.save(self.R.POSITIONS, pos)
-        self.cv["990010"] = {"close": 31000}
-        self.judged["990010"] = {"close": 31000.0, "stop": 30000.0, "trend": False, "basis": "수정주가 일봉"}
+        self.cv["990011"] = {"close": 31000}
+        self.judged["990011"] = {"close": 31000.0, "stop": 30000.0, "trend": False, "basis": "수정주가 일봉"}
         self.clk.at("15:41:10")
         res.ac_positions()                                                          # 재시도 성공
         self.assertEqual(jl_path(self.R.POSITIONS)["held"]["000660"]["stop_price"], 27000.0)   # <커밋>: new_trade 가 다시 만들어 29000
@@ -858,7 +858,7 @@ def put_intents(tmp, day, items):
 
 
 def sell_it(n, qty, filled, created="10:00:00.000", day="2026-10-23", **kw):
-    return {"intent_id": f"{day}-stop-990010-{n}", "date": day, "stage": "stop", "side": "sell", "code": "990010", "qty": qty, "status": O.ACCEPTED,
+    return {"intent_id": f"{day}-stop-990011-{n}", "date": day, "stage": "stop", "side": "sell", "code": "990011", "qty": qty, "status": O.ACCEPTED,
             "filled_qty": filled, "created": created, "ord_no": f"S{n}", **kw}
 
 
@@ -868,11 +868,11 @@ class QtyHelpers(Base):
     def held(self, qty=28, synced=None):
         pos = {"held": json.loads(json.dumps(POS2)), "next_open_sells": {}, "trade_seq": 1,
                "qty_synced": synced or {"date": "2026-10-22", "time": "15:41:00", "by": "15:40"}}
-        pos["held"]["990010"]["qty"] = qty
+        pos["held"]["990011"]["qty"] = qty
         P.save(self.R.POSITIONS, pos)
 
     def acct(self, q, sellable=None):
-        self.fk.balance_rows = [bal_row("990010", q, avg=31000, sellable=q if sellable is None else sellable)]
+        self.fk.balance_rows = [bal_row("990011", q, avg=31000, sellable=q if sellable is None else sellable)]
 
     def morning(self, day="2026-10-26", prev="2026-10-23"):
         """다음 거래일 07:20 아침 복구 (prev 날 정산 안 끝남)"""
@@ -881,18 +881,18 @@ class QtyHelpers(Base):
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()
-        return res, jl_path(self.R.POSITIONS)["held"].get("990010")
+        return res, jl_path(self.R.POSITIONS)["held"].get("990011")
 
     def at_1540(self, res, acct_q):
         self.clk.at("15:40:10")
-        res.day.set("settlement", {"account": {"990010": acct_q} if acct_q else {}, "avg_price": {"990010": 31000.0}})
-        self.cv["990010"] = {"close": 31000}
-        self.judged["990010"] = {"close": 31000.0, "stop": 30000.0, "trend": False, "basis": "수정주가 일봉"}
+        res.day.set("settlement", {"account": {"990011": acct_q} if acct_q else {}, "avg_price": {"990011": 31000.0}})
+        self.cv["990011"] = {"close": 31000}
+        self.judged["990011"] = {"close": 31000.0, "stop": 30000.0, "trend": False, "basis": "수정주가 일봉"}
         try:
             res.ac_positions()
         except self.R.S.StepFailed:
             pass
-        return jl_path(self.R.POSITIONS)["held"].get("990010")
+        return jl_path(self.R.POSITIONS)["held"].get("990011")
 
 
 class QtyUnifiedF(QtyHelpers):
@@ -900,13 +900,13 @@ class QtyUnifiedF(QtyHelpers):
         """H 로 바꿈: 28 -> 18 (어제 손절 10주) -> 사람이 10주 더 팖 8 -> 장중은 장부 그대로·수동 확인 없음, 15:40 에 28 - 10 != 8 -> 수동 확인"""
         QtyReviewC2.setup_prev_partial_stop(self)                                    # 어제 손절 10주 체결, 장부 28
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
-        self.assertEqual(jl_path(self.R.POSITIONS)["held"]["990010"]["qty"], 28)     # <커밋>: 18 로 맞춤 (장중 자동 맞춤)
+        self.assertEqual(jl_path(self.R.POSITIONS)["held"]["990011"]["qty"], 28)     # <커밋>: 18 로 맞춤 (장중 자동 맞춤)
         self.acct(8)
         self.clk.at("10:01:00")
         res.stop_minute()
-        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         p = self.at_1540(res, 8)
         self.assertEqual((p["qty_review"]["file_qty"], p["qty_review"]["account_qty"], p["qty_review"]["where"]), (28, 8, "15:40 보유 갱신"))
 
@@ -914,14 +914,14 @@ class QtyUnifiedF(QtyHelpers):
         self.held(28)
         self.acct(56)
         res = self.started("10:00:00", live=False)
-        it = res.om.store.add(date=res.om.date(), stage="buy", side="buy", code="990010", qty=28, price=33000, trde_tp="0", attempt=1, kind="본래",
+        it = res.om.store.add(date=res.om.date(), stage="buy", side="buy", code="990011", qty=28, price=33000, trde_tp="0", attempt=1, kind="본래",
                               reason="매수", assumed_kind="buy")
         res.om.store.update(it, status=O.REJECTED)
-        self.quotes["990010"] = 29000.0                                             # 손절 조건 (손절가 30,000)
+        self.quotes["990011"] = 29000.0                                             # 손절 조건 (손절가 30,000)
         r = res.stop_minute()
         self.assertEqual(sends(self.fk, "kt10001"), [])                             # <커밋>: 오늘 의도가 있어 건너뜀 -> 56주 손절 매도
-        self.assertEqual(r["qty_changed"], {"990010": {"file": 28, "account": 56}})
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertEqual(r["qty_changed"], {"990011": {"file": 28, "account": 56}})
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_f3_sync_day_stop_counted_next_recovery(self):
         self.held(28, {"date": "2026-10-23", "time": "07:20:00", "by": "아침 복구 (계좌 수량)"})   # 10-23 아침 맞춤
@@ -931,7 +931,7 @@ class QtyUnifiedF(QtyHelpers):
         res = self.started("07:20:00", live=False)
         res.day.s["steps"].pop("prev_settle")
         res.prev_settle()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertNotIn("qty_review", p)                                           # <커밋>: 맞춘 날(10-23) 의도는 빠짐 -> 수동 확인
         self.assertEqual(p["qty"], 18)
 
@@ -959,28 +959,28 @@ class QtyUnifiedF(QtyHelpers):
         self.clk.at("15:21:00")
         self.filled_buy(res.om, qty=20, price=31000)
         self.clk.at("15:40:10")
-        res.day.set("settlement", {"account": {"990010": 20}, "avg_price": {"990010": 31000}})
-        self.cv["990010"] = {"close": 31000}
-        self.judged["990010"] = {"close": 31000.0, "stop": 29000.0, "trend": False, "basis": "수정주가 일봉"}
+        res.day.set("settlement", {"account": {"990011": 20}, "avg_price": {"990011": 31000}})
+        self.cv["990011"] = {"close": 31000}
+        self.judged["990011"] = {"close": 31000.0, "stop": 29000.0, "trend": False, "basis": "수정주가 일봉"}
         res.ac_positions()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertEqual((p["qty"], p["entry_date"], p["stop_price"], p.get("qty_review"), p.get("info_pending")), (20, "2026-10-26", 29000.0, None, None))
-        self.assertNotEqual(p["trade_id"], POS2["990010"]["trade_id"])
+        self.assertNotEqual(p["trade_id"], POS2["990011"]["trade_id"])
         self.assertEqual(jl_path(self.R.POSITIONS)["qty_synced"]["date"], "2026-10-26")
 
     def test_f7_intraday_partial_stop_fill_waits_for_1540(self):
         self.held(28)
         self.acct(28)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 29000.0
+        self.quotes["990011"] = 29000.0
         res.stop_minute()                                                           # 손절 28주 전송 (접수, 체결 조회 없음)
         self.assertEqual(len(sends(self.fk, "kt10001")), 1)
-        self.fk.balance_rows = [bal_row("990010", 18, avg=31000, sellable=0)]        # 10주 체결, 18주 걸림
+        self.fk.balance_rows = [bal_row("990011", 18, avg=31000, sellable=0)]        # 10주 체결, 18주 걸림
         self.clk.at("10:01:00")
         r = res.stop_minute()
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertEqual((r["qty_changed"], p["qty"], p.get("qty_review")), ({}, 28, None))   # 장중 맞춤 없음 -> 15:40 이 확정
-        self.assertIn("990010", jl_path(self.R.POSITIONS)["sell_duty"])
+        self.assertIn("990011", jl_path(self.R.POSITIONS)["sell_duty"])
 
 
 class QtySimpleH(QtyHelpers):
@@ -992,7 +992,7 @@ class QtySimpleH(QtyHelpers):
         self.acct(18)
         self.clk.t = pd.Timestamp("2026-10-23 15:40:10")
         res = self.started("15:40:10", live=False)
-        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990010", qty=28, price=None, trde_tp="3", attempt=1, kind="본래",
+        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990011", qty=28, price=None, trde_tp="3", attempt=1, kind="본래",
                               reason="손절", assumed_kind="stop")
         res.om.store.update(it, status=O.ACCEPTED, ord_no="S1", filled_qty=15, fill_price=29500.0, unfilled_qty=13)
         self.at_1540(res, 18)
@@ -1006,7 +1006,7 @@ class QtySimpleH(QtyHelpers):
         self.held(28)
         self.clk.t = pd.Timestamp("2026-10-23 15:40:10")
         res = self.started("15:40:10", live=False)
-        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990010", qty=28, price=None, trde_tp="3", attempt=1, kind="본래",
+        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990011", qty=28, price=None, trde_tp="3", attempt=1, kind="본래",
                               reason="손절", assumed_kind="stop")
         res.om.store.update(it, status=O.ACCEPTED, ord_no="S1", filled_qty=15, fill_price=29500.0, unfilled_qty=13)
         p = self.at_1540(res, 18)
@@ -1029,10 +1029,10 @@ class QtySimpleH(QtyHelpers):
         self.held(28)
         self.acct(28)
         res = self.started("10:00:00", live=False)
-        it = res.om.store.add(date=res.om.date(), stage="buy", side="buy", code="990010", qty=28, price=33000, trde_tp="0", attempt=1, kind="본래",
+        it = res.om.store.add(date=res.om.date(), stage="buy", side="buy", code="990011", qty=28, price=33000, trde_tp="0", attempt=1, kind="본래",
                               reason="매수", assumed_kind="buy")
         res.om.store.update(it, status=status)
-        self.quotes["990010"] = 29000.0
+        self.quotes["990011"] = 29000.0
         res.stop_minute()
         self.acct(56, sellable=28)
         self.clk.at("10:01:00")
@@ -1042,7 +1042,7 @@ class QtySimpleH(QtyHelpers):
     def test_h_6_unknown_buy_account_56_sells_28_only(self):
         res = self.two_minutes(O.UNKNOWN)
         self.assertEqual([x[2]["ord_qty"] for x in sends(self.fk, "kt10001")], ["28"])   # <커밋>: 구간 안·오늘 미확정 -> 28주 더 = 56주
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         p = self.at_1540(res, 28)
         self.assertIn("qty_review", p)                                              # 15:40 에도 수동 확인
 
@@ -1050,23 +1050,23 @@ class QtySimpleH(QtyHelpers):
         """같은 동작 (<커밋> 도 REJECTED 는 구간 밖 -> 수동 확인)"""
         self.two_minutes(O.REJECTED)
         self.assertEqual([x[2]["ord_qty"] for x in sends(self.fk, "kt10001")], ["28"])
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_h_split_intraday_review_no_sell(self):
         """같은 동작: 분할 (계좌 2배, 의도 없음) + 손절 조건 -> 장중 수동 확인·매도 없음"""
         self.held(28)
         self.acct(56)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 15000.0
+        self.quotes["990011"] = 15000.0
         r = res.stop_minute()
-        self.assertEqual((sends(self.fk, "kt10001"), r["qty_changed"]), ([], {"990010": {"file": 28, "account": 56}}))
-        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertEqual((sends(self.fk, "kt10001"), r["qty_changed"]), ([], {"990011": {"file": 28, "account": 56}}))
+        self.assertIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_h_sell_qty_capped_at_book(self):
         """매도 수량 = min(계좌 매도 가능, 장부). <커밋>: 계좌 매도 가능 수량 전부"""
         res = self.started("10:00:00", live=False)
         win = (self.R.T["stop_from"], self.R.T["stop_send_until"], False)
-        r = res.om.duty_sell("stop", "990010", {"file_qty": 28, "acct": {"qty": 56, "sellable": 56}}, "본래", "손절 (시험", "stop", win, False)
+        r = res.om.duty_sell("stop", "990011", {"file_qty": 28, "acct": {"qty": 56, "sellable": 56}}, "본래", "손절 (시험", "stop", win, False)
         self.assertEqual((r["qty"], [x[2]["ord_qty"] for x in sends(self.fk, "kt10001")]), (28, ["28"]))
         r = res.om.duty_sell("stop", "005930", {"file_qty": 28, "acct": {"qty": 10, "sellable": 10}}, "본래", "손절 (시험", "stop", win, False)
         self.assertEqual(r["qty"], 10)                                              # 계좌가 적으면 있는 만큼
@@ -1076,7 +1076,7 @@ class QtySimpleH(QtyHelpers):
         self.held(28)
         self.acct(28)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 29000.0
+        self.quotes["990011"] = 29000.0
         res.stop_minute()
         self.acct(18, sellable=0)
         self.clk.at("10:01:00")
@@ -1088,7 +1088,7 @@ class QtySimpleH(QtyHelpers):
         a, b = [i for i in res.om.records if i["side"] == "sell"]
         res.om.store.update(a, filled_qty=10, unfilled_qty=18)
         res.om.store.update(b, filled_qty=18, unfilled_qty=0, fill_status="체결")
-        c = res.om.store.add(date=res.om.date(), stage="cancel", side="cancel", code="990010", qty=18, price=None, trde_tp="cancel", attempt=1,
+        c = res.om.store.add(date=res.om.date(), stage="cancel", side="cancel", code="990011", qty=18, price=None, trde_tp="cancel", attempt=1,
                              kind="본래", reason="취소", assumed_kind="cancel", orig_ord_no=a["ord_no"])
         res.om.store.update(c, status=O.ACCEPTED)
         self.fk.balance_rows = []
@@ -1098,10 +1098,10 @@ class QtySimpleH(QtyHelpers):
     def test_h_same_day_rebuy_not_checked_intraday(self):
         """같은 동작: 오늘 판 종목(closed_today)을 다시 사면 당일 신규 거래 = 장중 수량 검사 밖 (재매수 40 > 옛 장부 28 이어도 수동 확인 아님)"""
         pos = {"held": json.loads(json.dumps(POS2)), "next_open_sells": {}, "trade_seq": 1,
-               "closed_today": {"990010": {"date": "2026-10-26", "at": "10:02:00", "kind": "stop"}}}
-        acct = {"990010": {"qty": 40, "sellable": 40}}
+               "closed_today": {"990011": {"date": "2026-10-26", "at": "10:02:00", "kind": "stop"}}}
+        acct = {"990011": {"qty": 40, "sellable": 40}}
         O.end_duties(pos, acct, pd.Timestamp("2026-10-26 15:22:00"))
-        self.assertEqual((O.closed_codes(pos, "2026-10-26"), pos["closed_today"]["990010"]["reheld"]), (set(), "15:22:00"))
+        self.assertEqual((O.closed_codes(pos, "2026-10-26"), pos["closed_today"]["990011"]["reheld"]), (set(), "15:22:00"))
         self.assertEqual(O.qty_over(pos, acct, "2026-10-26"), {})
 
     def test_h_unconfirmed_today_waits_then_review_if_different(self):
@@ -1109,7 +1109,7 @@ class QtySimpleH(QtyHelpers):
         self.held(28)
         self.clk.t = pd.Timestamp("2026-10-23 15:40:10")
         res = self.started("15:40:10", live=False)
-        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990010", qty=10, price=None, trde_tp="3", attempt=1, kind="본래",
+        it = res.om.store.add(date=res.om.date(), stage="stop", side="sell", code="990011", qty=10, price=None, trde_tp="3", attempt=1, kind="본래",
                               reason="손절", assumed_kind="stop")
         res.om.store.update(it, status=O.UNKNOWN)
         p = self.at_1540(res, 18)
@@ -1138,8 +1138,8 @@ class QtyEstimateI(QtyHelpers):
         self.assertEqual(p["qty"], 18)
         a = [x for x in self.alerts if x.startswith("[수량 추정 확정]")]
         self.assertEqual(len(a), 1)                                                 # <커밋>: 알림 없음
-        self.assertTrue("990010" in a[0] and "장부 28주 -> 계좌 18주" in a[0] and "2026-10-23-stop-990010-1" in a[0])
-        self.assertEqual(res.day.s["qty_estimated"][0]["open"], ["2026-10-23-stop-990010-1"])
+        self.assertTrue("990011" in a[0] and "장부 28주 -> 계좌 18주" in a[0] and "2026-10-23-stop-990011-1" in a[0])
+        self.assertEqual(res.day.s["qty_estimated"][0]["open"], ["2026-10-23-stop-990011-1"])
 
     def test_i2_split_increase_is_review(self):
         _, p = self.unknown_sell_day(56)
@@ -1157,8 +1157,8 @@ class QtyStartJ(QtyHelpers):
     def trend_pos(self):
         self.held(28)
         pos = jl_path(self.R.POSITIONS)
-        pos["next_open_sells"] = {"990010": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 1, "last_status": "NOT_SENT"}}
-        pos["sell_duty"] = {"990010": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")}
+        pos["next_open_sells"] = {"990011": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 1, "last_status": "NOT_SENT"}}
+        pos["sell_duty"] = {"990011": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")}
         P.save(self.R.POSITIONS, pos)
 
     def test_j1_trend_resend_account_over_book_review_not_sent(self):
@@ -1166,9 +1166,9 @@ class QtyStartJ(QtyHelpers):
         self.trend_pos()
         self.acct(56)
         res = self.started("08:31:00", live=False)
-        res.trend_send(["990010"], "매 분 확인: 다시 보낼 것·새 대상")
+        res.trend_send(["990011"], "매 분 확인: 다시 보낼 것·새 대상")
         self.assertEqual(sends(self.fk, "kt10001"), [])                             # <커밋>: 28주 전송
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertEqual((p["qty_review"]["file_qty"], p["qty_review"]["account_qty"], p["qty_review"]["where"]), (28, 56, "추세 매도 다시·새 대상"))
 
     def test_j1_trend_resend_normal_still_sends(self):
@@ -1176,7 +1176,7 @@ class QtyStartJ(QtyHelpers):
         self.trend_pos()
         self.acct(28)
         res = self.started("08:31:00", live=False)
-        res.trend_send(["990010"], "매 분 확인: 다시 보낼 것·새 대상")
+        res.trend_send(["990011"], "매 분 확인: 다시 보낼 것·새 대상")
         self.assertEqual([x[2]["ord_qty"] for x in sends(self.fk, "kt10001")], ["28"])
 
     def review_cleared_day(self):
@@ -1184,15 +1184,15 @@ class QtyStartJ(QtyHelpers):
         self.held(28)
         self.acct(56)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
         pos = jl_path(self.R.POSITIONS)
-        self.assertEqual((pos["held"]["990010"]["qty"], pos["held"]["990010"]["review_base"]["qty"]), (56, 28))
-        pos["held"]["990010"].pop("qty_review")                                     # 사람이 확인 (분할 확인 등)
+        self.assertEqual((pos["held"]["990011"]["qty"], pos["held"]["990011"]["review_base"]["qty"]), (56, 28))
+        pos["held"]["990011"].pop("qty_review")                                     # 사람이 확인 (분할 확인 등)
         P.save(self.R.POSITIONS, pos)
         self.clk.at("10:01:00")
         res.stop_minute()
-        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         return res
 
     def test_j2_person_cleared_review_1540_accepts_account_next_day_normal(self):
@@ -1200,27 +1200,27 @@ class QtyStartJ(QtyHelpers):
         p = self.at_1540(res, 56)
         self.assertNotIn("qty_review", p)                                           # <커밋>: 장부 28 (review_base) != 56 -> 다시 수동 확인
         self.assertEqual((p["qty"], p.get("review_base"), p.get("info_pending")), (56, None, None))
-        self.assertTrue(any(a.startswith("[수동 확인 반영]") and "990010" in a and "계좌 56주" in a for a in self.alerts))
-        self.assertEqual((res.day.s["qty_review_ack"]["990010"]["qty"], res.day.s["qty_review_ack"]["990010"]["result"]["how"]), (56, "sync"))  # K1
+        self.assertTrue(any(a.startswith("[수동 확인 반영]") and "990011" in a and "계좌 56주" in a for a in self.alerts))
+        self.assertEqual((res.day.s["qty_review_ack"]["990011"]["qty"], res.day.s["qty_review_ack"]["990011"]["result"]["how"]), (56, "sync"))  # K1
         self.clk.t = pd.Timestamp("2026-10-27 10:00:00")                            # 다음 날: 시작 수량 56, 손절 감시 정상
         res2 = self.started("10:00:00", live=False)
-        self.assertEqual(res2.day.s["qty_start"]["held"]["990010"], {"qty": 56, "through": "2026-10-26"})
-        self.quotes["990010"] = 29000.0
+        self.assertEqual(res2.day.s["qty_start"]["held"]["990011"], {"qty": 56, "through": "2026-10-26"})
+        self.quotes["990011"] = 29000.0
         res2.stop_minute()
         self.assertEqual([x[2]["ord_qty"] for x in sends(self.fk, "kt10001")], ["56"])
-        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
 
     def test_j2_cleared_between_1540_retries_kept(self):
         """첫 15:40 시도 때는 수동 확인 중 (그대로) -> 사람이 지운 뒤 다시 돌면 계좌 그대로 받음 (ac_manual_keep 과 같은 방식)"""
         self.held(28)
         self.acct(56)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
         p = self.at_1540(res, 56)
         self.assertIn("qty_review", p)
         pos = jl_path(self.R.POSITIONS)
-        pos["held"]["990010"].pop("qty_review")
+        pos["held"]["990011"].pop("qty_review")
         P.save(self.R.POSITIONS, pos)
         self.clk.at("15:41:10")
         p = self.at_1540(res, 56)
@@ -1247,7 +1247,7 @@ class QtyStartJ(QtyHelpers):
         p = self.at_1540(res, 18)
         self.assertNotIn("qty_review", p)                                           # <커밋>: 복구가 반영한 날 = 오늘 -> 11:00 매도 빠짐 -> 28 != 18 수동 확인
         self.assertEqual((p["qty"], p.get("info_pending")), (18, None))
-        self.assertEqual(res.day.s["qty_start"]["held"]["990010"]["qty"], 28)    # 장중 복구는 시작 수량을 바꾸지 않음
+        self.assertEqual(res.day.s["qty_start"]["held"]["990011"]["qty"], 28)    # 장중 복구는 시작 수량을 바꾸지 않음
 
     def test_j3_intraday_recovery_after_fill_counts_once(self):
         """09:30 손절 10주 체결 -> 10:00 장부 손상·복구 (계좌 18, 운영 수량만) -> 11:00 5주 더 -> 15:40 계좌 13 = 28 - 15 (오늘분 한 번만)"""
@@ -1258,7 +1258,7 @@ class QtyStartJ(QtyHelpers):
         self.acct(18)
         self.clk.at("10:00:00")
         res.recover_positions()
-        self.assertEqual(jl_path(self.R.POSITIONS)["held"]["990010"]["qty"], 28)  # 11W K4: 백업 수량 그대로 (J: 계좌 18)
+        self.assertEqual(jl_path(self.R.POSITIONS)["held"]["990011"]["qty"], 28)  # 11W K4: 백업 수량 그대로 (J: 계좌 18)
         self.clk.at("11:00:00")
         it = self.filled_sell(res.om, qty=5, price=29000)
         res.om.store.update(it, ord_no="S2")
@@ -1282,15 +1282,15 @@ class QtyStartJ(QtyHelpers):
         p = self.at_1540(res, 13)
         self.assertNotIn("qty_review", p)
         self.assertEqual(p["qty"], 13)
-        self.assertEqual(res.day.s["qty_start"]["held"]["990010"], {"qty": 18, "through": "2026-10-23"})
+        self.assertEqual(res.day.s["qty_start"]["held"]["990011"], {"qty": 18, "through": "2026-10-23"})
 
     def test_j4_unknown_sell_not_presettled_when_other_intent(self):
         """10-23: 손절 28주 UNKNOWN (주문 직전 보유 28) + 같은 날 확정 매수 28주 -> 10-26 아침 계좌 28. 예전: 계좌가 pre_qty 보다 안 줄었음 -> NOT_SENT 로
         미리 확정 -> 장부 28 + 28 != 28 수동 확인. 이제: I 범위 계산 (남은 변화 -28, 매도 요청 28 이내) -> 계좌 기준·[수량 추정 확정], 매도는 ACCEPTED"""
         self.held(28)
-        sell = {"intent_id": "2026-10-23-stop-990010-1", "date": "2026-10-23", "stage": "stop", "side": "sell", "code": "990010", "qty": 28,
+        sell = {"intent_id": "2026-10-23-stop-990011-1", "date": "2026-10-23", "stage": "stop", "side": "sell", "code": "990011", "qty": 28,
                 "status": O.UNKNOWN, "pre_qty": 28, "filled_qty": 0, "created": "10:00:00.000"}
-        buy = {"intent_id": "2026-10-23-buy-990010-2", "date": "2026-10-23", "stage": "buy", "side": "buy", "code": "990010", "qty": 28,
+        buy = {"intent_id": "2026-10-23-buy-990011-2", "date": "2026-10-23", "stage": "buy", "side": "buy", "code": "990011", "qty": 28,
                "status": O.ACCEPTED, "filled_qty": 28, "unfilled_qty": 0, "fill_status": "체결", "fill_price": 31000.0, "ord_no": "B1",
                "created": "15:21:00.000", "kind": "본래"}
         put_intents(self.tmp, "2026-10-23", [sell, buy])
@@ -1305,8 +1305,8 @@ class QtyStartJ(QtyHelpers):
     def test_j4_unknown_alone_presettled_as_before(self):
         """같은 동작: 같은 종목 다른 의도가 없으면 예전처럼 잔고로 미리 확정 (줄었으면 ACCEPTED)"""
         self.held(28)
-        put_intents(self.tmp, "2026-10-23", [{"intent_id": "2026-10-23-stop-990010-1", "date": "2026-10-23", "stage": "stop", "side": "sell",
-                                              "code": "990010", "qty": 28, "status": O.UNKNOWN, "pre_qty": 28, "filled_qty": 0, "created": "10:00:00.000"}])
+        put_intents(self.tmp, "2026-10-23", [{"intent_id": "2026-10-23-stop-990011-1", "date": "2026-10-23", "stage": "stop", "side": "sell",
+                                              "code": "990011", "qty": 28, "status": O.UNKNOWN, "pre_qty": 28, "filled_qty": 0, "created": "10:00:00.000"}])
         self.acct(0)
         self.fk.balance_rows = []
         _, p = self.morning()
@@ -1318,15 +1318,15 @@ class QtyStartJ(QtyHelpers):
         """<커밋> (서브 PC 현재) 형식: qty_synced = 날짜·시각·누가 (through 없음), review_base·synced_through 없음"""
         pos = {"held": json.loads(json.dumps(POS2)), "next_open_sells": {}, "trade_seq": 1,
                "qty_synced": {"date": "2026-10-22", "time": "15:41:02", "by": by}}
-        pos["held"]["990010"]["qty"] = qty
+        pos["held"]["990011"]["qty"] = qty
         P.save(self.R.POSITIONS, pos)
 
     def fb88_day(self, day, steps):
         d = self.R.S.Day(os.path.join(self.tmp, f"{day}.json"), pd.Timestamp(day), clock=self.clk)
         for st in steps:
             d.mark(st)
-        d.set("positions_start", {"time": "07:00:05", "held": {"990010": 28}})
-        d.set("settlement", {"account": {"990010": 28}, "avg_price": {"990010": 31000.0}, "d2": 30_000_000.0})
+        d.set("positions_start", {"time": "07:00:05", "held": {"990011": 28}})
+        d.set("settlement", {"account": {"990011": 28}, "avg_price": {"990011": 31000.0}, "d2": 30_000_000.0})
         return d
 
     def test_j5_prevcommit_state_normal_day(self):
@@ -1337,17 +1337,17 @@ class QtyStartJ(QtyHelpers):
         res, p = self.morning()
         self.assertNotIn("qty_review", p)
         self.clk.at("10:00:00")
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
         self.filled_sell(res.om, qty=10, price=29500)
         self.acct(18)
         self.clk.at("10:01:00")
         res.stop_minute()
-        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990010"])
+        self.assertNotIn("qty_review", jl_path(self.R.POSITIONS)["held"]["990011"])
         p = self.at_1540(res, 18)
         self.assertNotIn("qty_review", p)
         self.assertEqual((p["qty"], jl_path(self.R.POSITIONS)["qty_synced"]["through"]), (18, "2026-10-26"))
-        self.assertEqual(res.day.s["qty_start"]["held"]["990010"], {"qty": 28, "through": "2026-10-22"})
+        self.assertEqual(res.day.s["qty_start"]["held"]["990011"], {"qty": 28, "through": "2026-10-22"})
 
     def test_j5_prevcommit_state_unsettled_prev_day(self):
         """<커밋> 형식, 전 거래일 15:35 전 종료 (손절 10주 체결 확인, 예전 의도 형식) -> 아침 복구 18 맞춤 -> 장중 8주 더 -> 15:40 계좌 10 맞춤"""
@@ -1360,7 +1360,7 @@ class QtyStartJ(QtyHelpers):
         self.assertNotIn("qty_review", p)
         self.assertEqual(p["qty"], 18)
         self.clk.at("10:00:00")
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
         self.filled_sell(res.om, qty=8, price=29500)
         self.acct(10)
@@ -1384,7 +1384,7 @@ class QtyStartJ(QtyHelpers):
         p = self.at_1540(res, 18)
         self.assertNotIn("qty_review", p)
         self.assertEqual(p["qty"], 18)
-        self.assertEqual(res.day.s["qty_start"]["held"]["990010"]["qty"], 28)
+        self.assertEqual(res.day.s["qty_start"]["held"]["990011"]["qty"], 28)
 
 
 class PrepReapJ6(Catch):
@@ -1444,11 +1444,11 @@ class QtyAckK(QtyHelpers):
         self.held(28)
         self.acct(56)
         res = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 31000.0
+        self.quotes["990011"] = 31000.0
         res.stop_minute()
         pos = jl_path(self.R.POSITIONS)
-        self.ack0 = pos["held"]["990010"].get("review_ack")
-        pos["held"]["990010"].pop("qty_review")
+        self.ack0 = pos["held"]["990011"].get("review_ack")
+        pos["held"]["990011"].pop("qty_review")
         P.save(self.R.POSITIONS, pos)
         self.clk.at("14:00:00")
         res.stop_minute()
@@ -1461,7 +1461,7 @@ class QtyAckK(QtyHelpers):
         self.assertEqual((p["qty_review"]["account_qty"], p["qty_review"]["where"]), (84, "15:40 보유 갱신"))
         self.assertFalse(any(a.startswith("[수동 확인 반영]") for a in self.alerts))
         self.assertEqual(self.ack0, {"qty": 56, "date": "2026-10-26", "at": "10:00:00"})    # 확인 대상 = 표시 때 계좌
-        self.assertEqual(res.day.s["qty_review_ack"]["990010"]["qty"], 56)          # 사람이 지운 뒤 감시가 그날 상태에 기록
+        self.assertEqual(res.day.s["qty_review_ack"]["990011"]["qty"], 56)          # 사람이 지운 뒤 감시가 그날 상태에 기록
 
     def test_k1_ack_56_then_account_84_next_morning_is_new_review(self):
         """15:40 전에 꺼짐 -> 다음 날 아침 복구에서 계좌 84 -> 새 수동 확인"""
@@ -1497,7 +1497,7 @@ class QtyAckK(QtyHelpers):
         p = self.at_1540(res, 56)
         self.assertEqual(p["qty_review"]["account_qty"], 56)
         pos = jl_path(self.R.POSITIONS)
-        pos["held"]["990010"]["stop_price"] = 15000.0                               # 사람: 분할 1:2 확인, 손절가 반으로
+        pos["held"]["990011"]["stop_price"] = 15000.0                               # 사람: 분할 1:2 확인, 손절가 반으로
         P.save(self.R.POSITIONS, pos)
         self.clk.at("15:41:10")
         p = self.at_1540(res, 56)
@@ -1506,7 +1506,7 @@ class QtyAckK(QtyHelpers):
         self.assertTrue(any(a.startswith("[수동 확인 반영]") for a in self.alerts))
         self.clk.t = pd.Timestamp("2026-10-27 10:00:00")
         res2 = self.started("10:00:00", live=False)
-        self.quotes["990010"] = 14000.0
+        self.quotes["990011"] = 14000.0
         res2.stop_minute()
         self.assertEqual([x[2]["ord_qty"] for x in sends(self.fk, "kt10001")], ["56"])
 
@@ -1522,15 +1522,15 @@ class QtyAckK(QtyHelpers):
         p = self.at_1540(res, 18)
         self.assertNotIn("qty_review", p)                                           # <커밋>: 복구 장부 18 에서 오늘 매도 10 을 또 빼 8 -> 수동 확인
         self.assertEqual(p["qty"], 18)
-        self.assertEqual(res.day.s["qty_start"]["held"]["990010"]["qty"], 28)
-        self.assertTrue(any(a.startswith("[수량 기준 없음]") and "990010" in a for a in self.alerts))
+        self.assertEqual(res.day.s["qty_start"]["held"]["990011"]["qty"], 28)
+        self.assertTrue(any(a.startswith("[수량 기준 없음]") and "990011" in a for a in self.alerts))
 
     def backup_day(self, acct_q):
         """전 거래일 정산 끝, 장부 28 (추세 매도 대상), 07:00 장부 손상 -> 백업 복구 -> 아침 복구 (계좌 acct_q)"""
         self.held(28)
         pos = jl_path(self.R.POSITIONS)
-        pos["next_open_sells"] = {"990010": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 0, "last_status": None}}
-        pos["sell_duty"] = {"990010": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")}
+        pos["next_open_sells"] = {"990011": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 0, "last_status": None}}
+        pos["sell_duty"] = {"990011": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")}
         P.save(self.R.POSITIONS, pos)
         P.save(self.R.POSITIONS, pos)                                               # 백업
         with open(self.R.POSITIONS, "w", encoding="utf-8") as f:
@@ -1546,7 +1546,7 @@ class QtyAckK(QtyHelpers):
 
     def test_k4_premarket_backup_recovery_does_not_absorb_increase(self):
         res = self.backup_day(56)
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertEqual((p["qty_review"]["file_qty"], p["qty_review"]["account_qty"], p["qty_review"]["where"]), (28, 56, "아침 복구"))  # <커밋>: 56 흡수
         self.clk.at("08:30:00")
         res.trend_sell()
@@ -1555,7 +1555,7 @@ class QtyAckK(QtyHelpers):
     def test_k4_premarket_backup_recovery_normal(self):
         """같은 동작: 계좌 = 백업 장부면 그대로 -> 08:30 28주 추세 매도"""
         res = self.backup_day(28)
-        p = jl_path(self.R.POSITIONS)["held"]["990010"]
+        p = jl_path(self.R.POSITIONS)["held"]["990011"]
         self.assertNotIn("qty_review", p)
         self.clk.at("08:30:00")
         res.trend_sell()

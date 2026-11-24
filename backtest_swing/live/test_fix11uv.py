@@ -89,10 +89,19 @@ class Cycle(unittest.TestCase):
         self.assertEqual((r["send_deferred"], r["last_send_minute"]), ([], True))
 
     def test_last_minute_stops_at_send_close_once_each(self):
+        """11W P: 마지막 분 회차는 결정 시각(감시 시작 15:28:50)이 창 안이면 절대 상한 15:29:50 까지 (예전: 15:29:00 마감에서 멈춤, A·B 만)"""
         self.make("2026-10-26 15:28:50", CODES)
         r = self.cycle(detect=False)
-        self.assertEqual(self.sent, CODES[:2])                                   # 15:28:50·55 -> 15:29:00 마감
-        self.assertEqual(r["send_deferred"], CODES[2:])
+        self.assertEqual(self.sent, CODES)                                       # 15:28:50 ~ 15:29:15, 종목마다 한 번
+        self.assertEqual(r["send_deferred"], [])
+        self.make("2026-10-26 15:28:59", CODES)
+        slow = self.om.b.sell_market
+        self.om.b.sell_market = lambda c, q: (self.t.__setitem__(0, self.t[0] + 7.0), setattr(self.clk, "t", self.clk.t + pd.Timedelta(seconds=7)),
+                                              slow(c, q))[2]                     # 종목마다 12초
+        r = self.cycle(detect=False)
+        self.assertEqual(self.sent, CODES[:5])                                   # 15:28:59·29:11·23·35·47 -> 15:29:59 는 절대 상한 뒤
+        self.assertEqual(r["send_deferred"], CODES[5:])
+        self.assertTrue(all(t < "15:29:50" for t, x, _ in self.fk.calls if x == "kt10001"))
 
     def test_normal_minute_budget_unchanged(self):
         self.make("2026-10-26 15:27:00", CODES)

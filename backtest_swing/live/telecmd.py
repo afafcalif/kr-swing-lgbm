@@ -14,6 +14,7 @@
 """
 import html
 import json
+import math
 import re
 import threading
 import time
@@ -406,6 +407,33 @@ def today_text(v):
     return "\n".join(lines)
 
 
+def int_comma(x):
+    """11W O: 지수 표시 = 반올림 정수 + 천 단위 쉼표 (7009.37 -> 7,009). 숫자가 아니면 그대로 (없으면 -)"""
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return "-" if x is None else str(x)
+    return f"{int(round(f)):,}" if math.isfinite(f) else "-"
+
+
+def buy_sent_text(v, bd):
+    """11W O: 매수 판단이 '가능' 이고 사유가 없을 때 (예전 '-') -> 그날 매수 의도 기준 'N건 접수' (+ 접수 아닌 것), 의도가 없으면 판단 기록의 보낸 수"""
+    recs = [r for r in v.get("orders") or [] if r.get("date") == v["today"] and r.get("side") == "buy" and r.get("stage") == "buy"]
+    if not recs:
+        n = bd.get("sent")
+        return "매수 보낸 것 없음" if not n else f"매수 {n}건 보냄"
+    last = {}
+    for r in recs:  # 종목마다 접수가 있으면 접수, 없으면 마지막 시도 상태 (유량 등으로 다시 보낸 시도가 여럿일 수 있음)
+        if last.get(r.get("code")) != "ACCEPTED":
+            last[r.get("code")] = r.get("status")
+    acc = sum(1 for x in last.values() if x == "ACCEPTED")
+    other = {}
+    for x in last.values():
+        if x != "ACCEPTED":
+            other[x] = other.get(x, 0) + 1
+    return f"매수 {acc}건 접수" + (" · " + " ".join(f"{k} {n}" for k, n in sorted(other.items(), key=lambda kv: str(kv[0]))) if other else "")
+
+
 def status_text(v):
     d = _day(v)
     hb = v.get("heartbeat") or "없음"
@@ -413,11 +441,12 @@ def status_text(v):
     f = live.get("filter") or {}
     filt = ("통과" if f.get("filter_ok") else "미통과") if f else "아직 모름 (스냅샷 전)"
     bd = d.get("buy_decision")
+    bf = hm(v.get("buy_from") or "15:21:00")
     if bd:
-        buy = f"{'가능' if bd.get('new_buy_ok') else '안 함'} ({hm(bd.get('time'))}: {bd.get('reason') or '-'})"
+        buy = f"{'가능' if bd.get('new_buy_ok') else '안 함'} ({hm(bd.get('time'))} {bd.get('reason') or buy_sent_text(v, bd)})"
     else:
         tags = d.get("buy_block") or []
-        buy = (f"차단 {tags}" if tags else "차단 없음") + ("" if v.get("buy_allowed") else " · 준비 확인 전 또는 장애로 매수 안 함") + " (매수 판단 전)"
+        buy = (f"차단 {tags}" if tags else "차단 없음") + ("" if v.get("buy_allowed") else " · 준비 확인 전 또는 장애로 매수 안 함") + f" ({bf} 매수 판단 전)"
     pos = v.get("positions") or {}
     rv = {c: [k for k in ("qty_review", "base_review") if p.get(k)] for c, p in (pos.get("held") or {}).items() if v.get("in_review", {}).get(c)}
     cs = (d.get("core_starts") or [None])[-1]
@@ -441,7 +470,7 @@ def status_text(v):
              "",
              f"필터  {filt}"]
     if f:
-        lines.append(f"      코스피 {f.get('prev_kospi_close')} / 120일선 {f.get('prev_kospi_ma120')}")
+        lines.append(f"      코스피 {int_comma(f.get('prev_kospi_close'))} / 120일선 {int_comma(f.get('prev_kospi_ma120'))}")
     lines += [f"신규 매수 {buy}",
               f"수동 확인 {rv or '없음'}",
               f"데이터 버전 {v.get('data_version') or '-'}",
