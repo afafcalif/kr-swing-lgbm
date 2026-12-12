@@ -6,6 +6,7 @@
 - 비공개 저장소는 읽기만 한다: `git show <rev>:<경로>` 로 커밋된 내용을 읽는다 (작업 폴더·인덱스를 건드리지 않음).
 - --held 는 실제 장부·보유 장부·주문 기록이 있는 폴더 (logs/exec 또는 그 백업 사본). 거기 나온 종목 코드는 복사본에서
   가짜 코드로 바꾸고, 저장소 검사에서도 남아 있으면 실패한다 (백테스트 결과 폴더 제외). 코드는 이 파일에 적지 않는다.
+  가짜 번호는 로컬 대응표(tools/sync_public.codes.local.txt, .gitignore)대로 고정하고, 새 종목만 마지막 번호 다음부터 붙인다.
   같은 기록의 실제 체결·주문 가격, 체결 금액, 체결 수량(10주 넘는 것)도 실행 쪽 파일·문서에 남아 있으면 실패한다
   (명세·시험에 인용된 체결 값은 FILL_TEMPLATES 로 가짜 체결로 바꿈).
 - ALLOW 에 적은 파일만 복사한다. DENY 에 걸리는 경로는 ALLOW 에 있어도 복사하지 않고 실패한다.
@@ -588,7 +589,45 @@ def mask_codes(stage: Path, held: set[str]) -> tuple[dict[str, str], list[str]]:
             present.update(re.findall(r"(?<!\d)\d{6}(?!\d)", t))
             present.update(re.findall(r"(?<![0-9A-Za-z])\d{4}[0-9A-Z]{2}(?![0-9A-Za-z])", t))
     codes += sorted((held & present) - set(codes))
-    return {c: str(MASK_BASE + i) for i, c in enumerate(codes)}, errs
+    # 번호는 로컬 대응표(CODE_MAP)대로: 한 번 정한 번호를 계속 쓴다 (실제 코드 순서로 다시 매기면 새 종목이 생길 때 기존 번호가 밀려
+    # diff 가 실제 코드의 크기 순서를 드러냄). 대응표에 없는 코드만 마지막 번호 다음부터 붙이고, 저장은 검사를 통과한 뒤 (save_code_map).
+    used = {int(v) for v in CODE_MAP.values()}
+    nxt = max(used | {MASK_BASE - 1}) + 1
+    for c in codes:
+        if c not in CODE_MAP:
+            CODE_MAP[c], CODE_MAP_NEW[c] = str(nxt), str(nxt)
+            nxt += 1
+    return {c: CODE_MAP[c] for c in codes}, errs
+
+
+# 가짜 종목 코드 대응표 (로컬 파일, .gitignore: 실제 코드가 들어 있어 올리지 않음). "실제 가짜" 한 줄에 하나, # 은 주석.
+CODE_MAP_FILE = DST / "tools" / "sync_public.codes.local.txt"
+CODE_MAP: dict[str, str] = {}
+CODE_MAP_NEW: dict[str, str] = {}
+
+
+def load_code_map(path: Path) -> tuple[dict[str, str], list[str]]:
+    if not path.is_file():
+        return {}, [f"가짜 종목 코드 대응표가 없음 ({path.name}): 지난 공개본의 대응으로 먼저 만들 것 (번호가 바뀌면 diff 로 드러남)"]
+    out, errs = {}, []
+    for i, ln in enumerate(path.read_text(encoding="utf-8").splitlines()):
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        parts = ln.split()
+        if len(parts) != 2 or not parts[1].isdigit() or parts[0] in out:
+            errs.append(f"{path.name}:{i + 1}: 형식 오류 (실제 코드 가짜 코드, 실제 코드 한 번만)")
+            continue
+        out[parts[0]] = parts[1]
+    if len(set(out.values())) != len(out):
+        errs.append(f"{path.name}: 같은 가짜 코드가 둘 이상")
+    return out, errs
+
+
+def save_code_map(path: Path) -> None:
+    """검사를 통과한 뒤 새로 붙인 번호만 대응표 끝에 더한다 (기존 줄은 그대로)"""
+    if CODE_MAP_NEW:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.writelines(f"{c} {m}\n" for c, m in sorted(CODE_MAP_NEW.items(), key=lambda kv: int(kv[1])))
 
 
 def fill_fields(v: dict) -> dict[str, str]:
@@ -897,8 +936,14 @@ def main() -> int:
                     help="실제 장부·보유·주문 기록 폴더 (logs/exec 또는 그 백업 사본, 여러 번 가능, 읽기만 함). 이 종목 코드는 가림")
     ap.add_argument("--check-only", action="store_true", help="복사하지 않고 이 저장소만 검사")
     ap.add_argument("--value-ok", default=str(VALUE_OK_FILE), help="우연히 같은 숫자 허용 목록 (로컬 파일, 저장소에 올리지 않음)")
+    ap.add_argument("--code-map", default=str(CODE_MAP_FILE), help="가짜 종목 코드 대응표 (로컬 파일, 저장소에 올리지 않음)")
     a = ap.parse_args()
     VALUE_OK_LINES[:] = load_value_ok(Path(a.value_ok))
+    code_map, map_errs = load_code_map(Path(a.code_map))
+    if map_errs and not a.check_only:
+        print("대응표 오류:", *map_errs, sep="\n  ")
+        return 1
+    CODE_MAP.update(code_map)
     sys.stdout.reconfigure(encoding="utf-8")
     src = Path(a.src).resolve()
     if src == DST:
@@ -947,7 +992,8 @@ def main() -> int:
                 shutil.copyfile(stage / p, d)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
-        print(f"복사: {len(ALLOW)}개 파일 (원본 커밋 {rev[:7]}), 복사본 검사 통과")
+        save_code_map(Path(a.code_map))
+        print(f"복사: {len(ALLOW)}개 파일 (원본 커밋 {rev[:7]}), 복사본 검사 통과, 새 가짜 코드 {len(CODE_MAP_NEW)}개")
         managed = ("backtest_swing/live/", "kiwoom/")
         extra = [f for f in repo_files(DST) if f.startswith(managed) and f not in ALLOW]
         if extra:
