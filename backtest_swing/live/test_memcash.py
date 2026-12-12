@@ -244,9 +244,9 @@ class PoolLifecycle(Base):
 # ---------------------------------------------------------------- B 현금 대조 (2026-10-29 숫자)
 
 PREV_D2, ACTUAL_D2 = 10_000_000.0, 8_521_159.0  # 공개 사본: 계좌 금액·체결 값은 같은 계산이 성립하는 가짜 값
-FILLS_1029 = [{"side": "sell", "code": "990017", "filled_qty": 156, "fill_price": 2841.0},    # 시장가 손절: 실제 평균 약 2841.51 (기록은 끊긴 값)
+FILLS_1029 = [{"side": "sell", "code": "990021", "filled_qty": 156, "fill_price": 2841.0},    # 시장가 손절: 실제 평균 약 2841.51 (기록은 끊긴 값)
               {"side": "buy", "code": "990003", "filled_qty": 1, "fill_price": 447500.0},
-              {"side": "buy", "code": "990014", "filled_qty": 18, "fill_price": 41250.0},
+              {"side": "buy", "code": "990017", "filled_qty": 18, "fill_price": 41250.0},
               {"side": "buy", "code": "990009", "filled_qty": 1, "fill_price": 723000.0}]
 
 

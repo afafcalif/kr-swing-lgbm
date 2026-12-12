@@ -77,6 +77,9 @@ class Base(unittest.TestCase):
         self._saved_uni = (C.UNIVERSE_POINTER, MO.UNIVERSE_POINTER, C.sd.UNIVERSE)
         C.UNIVERSE_POINTER = MO.UNIVERSE_POINTER = os.path.join(self.tmp, "universe_current.json")
         C.sd.UNIVERSE = C.UNIVERSE_DEFAULT
+        import daily                                                # 11Z B: 장 마감 후 계산의 1분봉 합계 저장도 임시 폴더로 (저장소 data/ 에 안 씀)
+        self._saved_bars = daily.CLOSE_BARS_DIR
+        daily.CLOSE_BARS_DIR = os.path.join(self.tmp, "close_1530")
 
     def tearDown(self):
         import run_day as RD
@@ -84,6 +87,8 @@ class Base(unittest.TestCase):
         RD.SUMMARY = self._saved_summary
         import monthly as MO
         C.UNIVERSE_POINTER, MO.UNIVERSE_POINTER, C.sd.UNIVERSE = self._saved_uni
+        import daily
+        daily.CLOSE_BARS_DIR = self._saved_bars
         R = self.R
         (cfg, R.POSITIONS, R.BLOCK, R.APPROVED, R.LEDGER, R.LOG_DIR, R.SNAP_DIR, R.alert, R.Caller,
          P.raw_atr20, Q.snapshot, Q.bars_today, Q.close_values, Q.index_bar) = self.saved
@@ -131,13 +136,13 @@ class Base(unittest.TestCase):
             C.atomic_json(p, intents)
         return d
 
-    def filled_buy(self, om, code="990011", qty=28, price=33000):
+    def filled_buy(self, om, code="990012", qty=28, price=33000):
         it = om.store.add(date=om.date(), stage="buy", side="buy", code=code, qty=qty, price=price, trde_tp="0", attempt=1, kind="본래",
                           reason="매수 (P4)", assumed_kind="buy")
         om.store.update(it, status=O.ACCEPTED, ord_no="B1", filled_qty=qty, fill_price=price, fill_status="체결")
         return it
 
-    def filled_sell(self, om, code="990011", qty=28, price=29000, stage="stop"):
+    def filled_sell(self, om, code="990012", qty=28, price=29000, stage="stop"):
         it = om.store.add(date=om.date(), stage=stage, side="sell", code=code, qty=qty, price=None, trde_tp="3", attempt=1, kind="본래",
                           reason="손절", assumed_kind="stop")
         om.store.update(it, status=O.ACCEPTED, ord_no="S1", filled_qty=qty, fill_price=price, fill_status="체결")
@@ -156,7 +161,7 @@ class Codex(Base):
             self.assertTrue(res.om.store.corrupt)
             self.assertTrue(any("의도 파일 손상" in w for w in res.buy_gate()))
             res.buy()
-            res.om.stop_check({"990011": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990011": 2})
+            res.om.stop_check({"990012": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990012": 2})
         self.assertFalse(os.path.exists(p))                    # 손상 파일은 보관으로 옮겨짐
         self.assertTrue(os.path.exists(p + ".block"))          # 차단 파일이 남아 계속 막음
         self.assertEqual(len(sends(self.fk)) + len(sends(self.fk, "kt10001")), 0)
@@ -188,7 +193,7 @@ class Codex(Base):
         self.clk.at("10:00:00")
         om = O.OrderManager(O.Broker(self.fk, allow_orders=True), clock=self.clk, sleep=self.clk.sleep)
         self.fk.read_script["kt00018"] = ["rc_error"]
-        pos = {"held": {"990011": {"qty": 28, "stop_price": 30000}}}
+        pos = {"held": {"990012": {"qty": 28, "stop_price": 30000}}}
         r = O.stop_cycle(om, O.AccountWatch(), pos, lambda cs: {c: 29000 for c in cs}, om.b.balance, self.clk(), set())
         self.assertFalse(r["account_ok"])                       # 빈 계좌가 아니라 조회 실패
         self.assertEqual(r["not_in_account"], [])
@@ -243,26 +248,26 @@ class Codex(Base):
 
     # ---------------------------------------------------------------- 5
     def test_05_prev_day_recovery_temp_stop_then_real_stop(self):
-        self.prev_state(intents=[{"intent_id": "p1", "date": "2026-10-23", "stage": "buy", "side": "buy", "code": "990011", "qty": 28,
+        self.prev_state(intents=[{"intent_id": "p1", "date": "2026-10-23", "stage": "buy", "side": "buy", "code": "990012", "qty": 28,
                                   "status": "ACCEPTED", "kind": "본래"}])
-        self.fk.balance_rows = [bal_row("990011", 28, avg=10000)]
+        self.fk.balance_rows = [bal_row("990012", 28, avg=10000)]
         res = self.started("09:00:00")
         res.day.s["steps"].pop("prev_settle")
         r = res.prev_settle()
-        p = jl(self.R.POSITIONS)["held"]["990011"]
+        p = jl(self.R.POSITIONS)["held"]["990012"]
         self.assertEqual((p["entry_date"], p["stop_temp"], p["stop_price"]), ("2026-10-23", True, 9150.0))
-        self.assertTrue(p["trade_id"].startswith("990011-2026-10-23-"))
+        self.assertTrue(p["trade_id"].startswith("990012-2026-10-23-"))
         self.assertTrue(any("임시 손절가" in a for a in self.alerts))
-        self.assertEqual(r["temp_stops"], ["990011"])
+        self.assertEqual(r["temp_stops"], ["990012"])
         self.clk.at("10:00:00")
-        self.quotes["990011"] = 9100.0
+        self.quotes["990012"] = 9100.0
         res.stop_minute()                                          # 임시 손절가로 실제 손절
         s = sends(self.fk, "kt10001")
         self.assertEqual((len(s), s[0][2]["ord_qty"]), (1, "28"))
         # 준비 뒤 공식 일봉으로 마무리: 진입일 종가 - 1.7 x ATR20
-        self.judged["990011"] = {"close": 10500.0, "stop": 9800.0, "trend": False, "basis": "수정주가 일봉"}
+        self.judged["990012"] = {"close": 10500.0, "stop": 9800.0, "trend": False, "basis": "수정주가 일봉"}
         res.finalize_recovery()
-        p = jl(self.R.POSITIONS)["held"]["990011"]
+        p = jl(self.R.POSITIONS)["held"]["990012"]
         self.assertEqual((p["stop_price"], p["stop_temp"]), (9800.0, False))
         self.assertTrue(res.day.s["prev_recovery"]["finalized"])
 
@@ -276,15 +281,15 @@ class Codex(Base):
     def test_06_positions_need_stop_and_entry_or_fail(self):
         res = self.started("15:45:00", live=False)
         self.filled_buy(res.om)
-        res.day.set("settlement", {"account": {"990011": 28}, "avg_price": {"990011": 33000}})
+        res.day.set("settlement", {"account": {"990012": 28}, "avg_price": {"990012": 33000}})
         S.run_step(res.day, "ac_positions", res.ac_positions)
         self.assertEqual(res.day.status("ac_positions"), S.FAILED)  # 15:30 1분봉 없음 -> 손절가 계산 못 함 -> 실패
-        self.cv["990011"] = {"open": 33000, "high": 34000, "low": 32000, "close": 33500, "volume": 1, "amount": 1}
-        self.judged["990011"] = {"close": 33500.0, "stop": 31000.0, "trend": True, "basis": "수정주가 일봉"}
+        self.cv["990012"] = {"open": 33000, "high": 34000, "low": 32000, "close": 33500, "volume": 1, "amount": 1}
+        self.judged["990012"] = {"close": 33500.0, "stop": 31000.0, "trend": True, "basis": "수정주가 일봉"}
         self.clk.t += pd.Timedelta(seconds=61)
         S.run_step(res.day, "ac_positions", res.ac_positions)
         self.assertEqual(res.day.status("ac_positions"), S.SUCCEEDED)
-        p = jl(self.R.POSITIONS)["held"]["990011"]
+        p = jl(self.R.POSITIONS)["held"]["990012"]
         self.assertEqual((p["stop_price"], p["stop_temp"], p["entry_date"]), (31000.0, False, "2026-10-26"))
 
     def test_06_excluded_code_stop_from_raw_daily(self):
@@ -311,47 +316,47 @@ class Codex(Base):
 
     # ---------------------------------------------------------------- 7
     def test_07_rebuy_after_liquidation_is_new_trade(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 28, "trade_id": "990011-2026-10-20-1", "entry_date": "2026-10-20",
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 28, "trade_id": "990012-2026-10-20-1", "entry_date": "2026-10-20",
                                                       "stop_price": 30000.0, "kind": "본래"}}, "next_open_sells": {}, "trade_seq": 1})
         res = self.started("15:45:00", live=False)
         self.filled_sell(res.om)
         self.filled_buy(res.om)
-        res.day.set("settlement", {"account": {"990011": 28}, "avg_price": {"990011": 33000}})
-        self.cv["990011"] = {"close": 33500}
-        self.judged["990011"] = {"close": 33500.0, "stop": 31000.0, "trend": True, "basis": "수정주가 일봉"}
+        res.day.set("settlement", {"account": {"990012": 28}, "avg_price": {"990012": 33000}})
+        self.cv["990012"] = {"close": 33500}
+        self.judged["990012"] = {"close": 33500.0, "stop": 31000.0, "trend": True, "basis": "수정주가 일봉"}
         res.ac_positions()
-        p = jl(self.R.POSITIONS)["held"]["990011"]
-        self.assertEqual(p["trade_id"], "990011-2026-10-26-2")
+        p = jl(self.R.POSITIONS)["held"]["990012"]
+        self.assertEqual(p["trade_id"], "990012-2026-10-26-2")
         self.assertEqual((p["entry_date"], p["stop_price"], p["trend_sell_next_open"]), ("2026-10-26", 31000.0, False))
 
     # ---------------------------------------------------------------- 8
     def test_08_positions_backup_recovery_blocks_buys_until_recovered(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
         with open(self.R.POSITIONS, "w", encoding="utf-8") as f:
             f.write('{"held": {"0846')
-        self.fk.balance_rows = [bal_row("990011", 28)]
+        self.fk.balance_rows = [bal_row("990012", 28)]
         res = self.started("10:00:00")
         self.assertTrue(res.recovery_pending())
         self.assertTrue(any("보유 장부 복구 전" in w for w in res.buy_gate()))
-        self.quotes["990011"] = 29000.0
+        self.quotes["990012"] = 29000.0
         res.stop_minute()                                            # 손절은 계좌 + 백업 손절가로 계속
         self.assertEqual(len(sends(self.fk, "kt10001")), 1)
         res.recover_positions()
         self.assertFalse(res.recovery_pending())
         self.assertFalse(any("보유 장부 복구 전" in w for w in res.buy_gate()))
-        p = jl(self.R.POSITIONS)["held"]["990011"]                   # 백업의 진입일·손절가 유지
+        p = jl(self.R.POSITIONS)["held"]["990012"]                   # 백업의 진입일·손절가 유지
         self.assertEqual((p["entry_date"], p["stop_price"], p.get("stop_temp")), ("2026-10-20", 30000.0, None))
 
     def test_08_missing_is_empty_unrecoverable_rebuilt_from_account(self):
         self.assertEqual(P.load(self.R.POSITIONS)[1]["status"], "missing")
         with open(self.R.POSITIONS, "w", encoding="utf-8") as f:
             f.write("{broken")
-        self.fk.balance_rows = [bal_row("990011", 28, avg=10000)]
+        self.fk.balance_rows = [bal_row("990012", 28, avg=10000)]
         res = self.started("10:00:00")
         self.assertEqual(res.day.s["positions_recovery"]["status"], "corrupt_unrecovered")
         res.recover_positions()
-        p = jl(self.R.POSITIONS)["held"]["990011"]
+        p = jl(self.R.POSITIONS)["held"]["990012"]
         self.assertEqual((p["qty"], p["stop_price"], p["stop_temp"]), (28, 9150.0, True))
 
     # ---------------------------------------------------------------- 9
@@ -373,10 +378,10 @@ class Codex(Base):
     # ---------------------------------------------------------------- 10
     def test_10_sell_unknown_query_failure_is_check_failed(self):
         self.clk.at("10:00:00")
-        self.fk.balance_rows = [bal_row("990011", 28)]
+        self.fk.balance_rows = [bal_row("990012", 28)]
         om = O.OrderManager(O.Broker(self.fk, allow_orders=True), clock=self.clk, sleep=self.clk.sleep)
         self.fk.script["kt10001"] = ["timeout"]
-        it = om.stop_check({"990011": {"qty": 28, "sellable": 28, "cur_price": 29000}}, {"990011": 30000})[0]
+        it = om.stop_check({"990012": {"qty": 28, "sellable": 28, "cur_price": 29000}}, {"990012": 30000})[0]
         self.assertEqual(it["status"], O.UNKNOWN)
         self.clk.t += pd.Timedelta(seconds=6)
         self.fk.read_script["ka10075"] = ["http502"]
@@ -408,26 +413,26 @@ class Codex(Base):
 
     # ---------------------------------------------------------------- 12
     def test_12_next_open_sells_kept_until_filled(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 10, "entry_date": "2026-10-20", "stop_price": 1.0, "trend_sell_next_open": True,
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 10, "entry_date": "2026-10-20", "stop_price": 1.0, "trend_sell_next_open": True,
                                                       "judged_on": "2026-10-23"}}, "next_open_sells": []})
-        self.fk.balance_rows = [bal_row("990011", 10)]
+        self.fk.balance_rows = [bal_row("990012", 10)]
         self.fk.script["kt10001"] = ["reject", "reject"]
         res = self.started("08:31:00")
         res.trend_sell()
         nos = jl(self.R.POSITIONS)["next_open_sells"]
-        self.assertEqual((nos["990011"]["last_status"], nos["990011"]["attempts"]), (O.REJECTED, 1))
+        self.assertEqual((nos["990012"]["last_status"], nos["990012"]["attempts"]), (O.REJECTED, 1))
         # 다음 거래일: 목록에 남아 있어 다시 매도, 체결되면 15:35 확인 때 목록에서 빠짐
         self.clk.t = pd.Timestamp("2026-10-27 08:31:00")
-        self.fk.auto_fill["990011"] = 30000
+        self.fk.auto_fill["990012"] = 30000
         res2 = self.started("08:31:00")
         res2.trend_sell()
-        self.assertIn("990011", jl(self.R.POSITIONS)["next_open_sells"])
+        self.assertIn("990012", jl(self.R.POSITIONS)["next_open_sells"])
         self.clk.at("15:36:00")
         res2.close_check()
-        self.assertIn("990011", jl(self.R.POSITIONS)["next_open_sells"])       # 11J 보완 3 R1: 계좌 보유 0 한 번은 기록만
+        self.assertIn("990012", jl(self.R.POSITIONS)["next_open_sells"])       # 11J 보완 3 R1: 계좌 보유 0 한 번은 기록만
         self.clk.at("15:41:00")
         res2.close_check()
-        self.assertNotIn("990011", jl(self.R.POSITIONS)["next_open_sells"])    # 1분 이상 뒤 다시 0 -> 의무 끝, 목록에서 빠짐
+        self.assertNotIn("990012", jl(self.R.POSITIONS)["next_open_sells"])    # 1분 이상 뒤 다시 0 -> 의무 끝, 목록에서 빠짐
 
     # ---------------------------------------------------------------- 13
     def test_13_close_check_incomplete_fails_but_settle_runs(self):
@@ -444,11 +449,11 @@ class Codex(Base):
 
     # ---------------------------------------------------------------- 14
     def test_14_stop_fill_is_not_a_mismatch_and_does_not_block_buys(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
-        self.fk.balance_rows = [bal_row("990011", 28)]
-        self.fk.auto_fill["990011"] = 29500
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0}}, "next_open_sells": {}})
+        self.fk.balance_rows = [bal_row("990012", 28)]
+        self.fk.auto_fill["990012"] = 29500
         res = self.started("10:00:00")
-        self.quotes["990011"] = 29500.0
+        self.quotes["990012"] = 29500.0
         res.stop_minute()
         self.assertEqual(self.fk.balance_rows, [])                          # 가짜 서버 계좌에서 빠짐
         self.clk.at("10:01:00")
@@ -558,15 +563,15 @@ class Codex(Base):
     def test_18_fake_server_is_stateful(self):
         self.fk.d2 = 1_000_000.0
         b = O.Broker(self.fk, allow_orders=True)
-        r = b.buy_limit("990011", 10, 33350)
+        r = b.buy_limit("990012", 10, 33350)
         self.fk.fill(r["ord_no"], 10, 33000, "15:30:00")
         a = b.account()
-        self.assertEqual((a["holdings"]["990011"]["qty"], a["holdings"]["990011"]["sellable"]), (10, 10))
+        self.assertEqual((a["holdings"]["990012"]["qty"], a["holdings"]["990012"]["sellable"]), (10, 10))
         self.assertLess(a["d2"], 1_000_000 - 330_000)
-        self.fk.auto_fill["990011"] = 34000
-        b.sell_market("990011", 4)
+        self.fk.auto_fill["990012"] = 34000
+        b.sell_market("990012", 4)
         a2 = b.account()
-        self.assertEqual(a2["holdings"]["990011"]["qty"], 6)
+        self.assertEqual(a2["holdings"]["990012"]["qty"], 6)
         self.assertGreater(a2["d2"], a["d2"])
 
     # ---------------------------------------------------------------- 19
@@ -609,20 +614,20 @@ class Codex(Base):
 
     # ---------------------------------------------------------------- 21
     def test_21_official_vs_1530_applies_official(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0, "judged_on": "2026-10-23",
+        P.save(self.R.POSITIONS, {"held": {"990012": {"qty": 28, "entry_date": "2026-10-20", "stop_price": 30000.0, "judged_on": "2026-10-23",
                                                       "judged_by": "15:30 1분봉", "close_1530": 33000.0, "trend_sell_next_open": False}},
                                   "next_open_sells": {}})
         res = self.started("07:30:00")
-        self.judged["990011"] = {"close": 33100.0, "stop": 30100.0, "trend": True, "basis": "수정주가 일봉"}
+        self.judged["990012"] = {"close": 33100.0, "stop": 30100.0, "trend": True, "basis": "수정주가 일봉"}
         res.official_vs_1530()
         o = res.day.s["official_vs_1530"]
         self.assertEqual((o["date"], o["checked"]), ("2026-10-23", 1))
-        self.assertEqual(o["diffs"], [{"code": "990011", "close_1530": 33000.0, "close_official": 33100.0, "trend_1530": False, "trend_official": True,
+        self.assertEqual(o["diffs"], [{"code": "990012", "close_1530": 33000.0, "close_official": 33100.0, "trend_1530": False, "trend_official": True,
                                        "applied": "추세 매도 의무 추가"}])
         p = jl(self.R.POSITIONS)                                       # 11K 3: 다르면 공식 값을 씀 (예전: 기록만)
-        self.assertTrue(p["held"]["990011"]["trend_sell_next_open"])
-        self.assertEqual((p["sell_duty"]["990011"]["kind"], p["held"]["990011"]["judged_by"]), ("trend", "공식 일봉 (다음 날 재판단)"))
-        self.assertIn("990011", p["next_open_sells"])
+        self.assertTrue(p["held"]["990012"]["trend_sell_next_open"])
+        self.assertEqual((p["sell_duty"]["990012"]["kind"], p["held"]["990012"]["judged_by"]), ("trend", "공식 일봉 (다음 날 재판단)"))
+        self.assertIn("990012", p["next_open_sells"])
 
     # ---------------------------------------------------------------- 22
     def test_22_dead_worker_is_pool_error_and_blocks_buys_only(self):
@@ -659,7 +664,7 @@ class Codex(Base):
         res.pool = object()
         res.ctx.update(index={}, boosters=[], cols=[], ledgers={"strategy": [], "full": []}, amt20={}, excluded={},
                        prep={"model": {"month": "2026-10", "check": {"ok": True}}, "data": {"daily_up_to_date": True}})
-        codes = ["990011", "005930"]
+        codes = ["990012", "005930"]
         snap = pd.DataFrame({"code": codes, "open": [33000.0, 60000.0], "high": [33500.0, 61000.0], "low": [32500.0, 59000.0],
                              "close": [33000.0, 60000.0], "volume": [100.0, 100.0], "amount": [1e6, 1e6], "dt": ["20261026"] * 2})
         Q.snapshot = lambda caller, cs: (pd.DataFrame({"raw": [1, 2]}), snap, {"returned": 2, "codes": 2, "seconds": 1.0})
@@ -718,8 +723,8 @@ class Codex(Base):
         self.fk.d2, self.fk.orderable = 20_000_000.0, 5_000_000.0
         self.fk.balance_rows = [bal_row("005930", 10, avg=50000)]
         P.save(self.R.POSITIONS, {"held": {"005930": {"qty": 10, "entry_date": "2026-10-20", "stop_price": 1.0}}, "next_open_sells": {}})
-        top = pd.DataFrame({"code": ["990011"], "score": [0.9], "raw_close": [33000.0]})
-        out = {"filter": {"filter_ok": True}, "eligible": pd.DataFrame({"code": ["990011"], "score": [0.9]}), "market": {}, "errors": [],
+        top = pd.DataFrame({"code": ["990012"], "score": [0.9], "raw_close": [33000.0]})
+        out = {"filter": {"filter_ok": True}, "eligible": pd.DataFrame({"code": ["990012"], "score": [0.9]}), "market": {}, "errors": [],
                "ledgers": {n: {"top3": top, "busy": [], "skipped_busy": [], "ledger_status": []} for n in ("strategy", "full")}}
         saved = E.run_day
         try:
@@ -737,16 +742,16 @@ class Codex(Base):
     def test_25_entry_day_close_drop_no_next_day_sell(self):
         res = self.started("15:45:00", live=False)
         self.filled_buy(res.om)
-        res.day.set("settlement", {"account": {"990011": 28}, "avg_price": {"990011": 33000}})
-        self.cv["990011"] = {"close": 30000}
-        self.judged["990011"] = {"close": 30000.0, "stop": 28000.0, "trend": True, "basis": "수정주가 일봉"}
+        res.day.set("settlement", {"account": {"990012": 28}, "avg_price": {"990012": 33000}})
+        self.cv["990012"] = {"close": 30000}
+        self.judged["990012"] = {"close": 30000.0, "stop": 28000.0, "trend": True, "basis": "수정주가 일봉"}
         res.ac_positions()
-        self.assertFalse(jl(self.R.POSITIONS)["held"]["990011"]["trend_sell_next_open"])     # 진입일 당일 판정 안 함
+        self.assertFalse(jl(self.R.POSITIONS)["held"]["990012"]["trend_sell_next_open"])     # 진입일 당일 판정 안 함
         self.clk.t = pd.Timestamp("2026-10-27 15:45:00")
         res2 = self.started("15:45:00", live=False)
-        res2.day.set("settlement", {"account": {"990011": 28}, "avg_price": {"990011": 33000}})
+        res2.day.set("settlement", {"account": {"990012": 28}, "avg_price": {"990012": 33000}})
         res2.ac_positions()
-        p = jl(self.R.POSITIONS)["held"]["990011"]
+        p = jl(self.R.POSITIONS)["held"]["990012"]
         self.assertTrue(p["trend_sell_next_open"])                                              # 다음 날은 판정
         self.assertEqual(p["stop_price"], 28000.0)                                              # 손절가는 진입일 값 유지
 
@@ -760,10 +765,10 @@ class Codex(Base):
         self.clk.t = pd.Timestamp("2026-10-26 15:21:10")
         om2 = O.OrderManager(O.Broker(self.fk, allow_orders=True), clock=self.clk, sleep=self.clk.sleep)
         self.fk.script["kt10001"] = ["reject", "accept"]
-        om2.stop_check({"990011": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990011": 2})
+        om2.stop_check({"990012": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990012": 2})
         self.assertEqual(len(sends(self.fk, "kt10001")), 0)          # 새 손절 감지는 15:20 의 분까지 (11J)
         self.clk.t = pd.Timestamp("2026-10-26 15:29:00")
-        om2.stop_check({"990011": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990011": 2}, triggered={"990011": {"since": "x", "price": 1, "stop": 2}})
+        om2.stop_check({"990012": {"qty": 1, "sellable": 1, "cur_price": 1}}, {"990012": 2}, triggered={"990012": {"since": "x", "price": 1, "stop": 2}})
         self.assertEqual(len(sends(self.fk, "kt10001")), 0)          # 손절 진행 중이어도 15:29 부터는 안 보냄 (마감 동시호가 끝)
 
     # ---------------------------------------------------------------- 27
@@ -829,11 +834,11 @@ class ResidentPath(Base):
 
     def test_05_prev_ledger_recomputed_when_stale(self):
         snap = os.path.join(self.tmp, "snap_1023.parquet")
-        pd.DataFrame({"p_code": ["990011"], "p_open": [1.0], "p_high": [1.0], "p_low": [1.0], "p_close": [1.0], "p_volume": [1.0],
+        pd.DataFrame({"p_code": ["990012"], "p_open": [1.0], "p_high": [1.0], "p_low": [1.0], "p_close": [1.0], "p_volume": [1.0],
                       "p_amount": [1.0]}).to_parquet(snap, index=False)
         pday = self.prev_state(steps=("settle",), intents=[])
         pday.set("live", {"snap_file": snap, "index_values": {"kospi": 1.0, "kosdaq": 1.0}, "ledger_before": {"strategy": [], "full": []},
-                          "ledgers": {"strategy": [{"code": "990011"}], "full": [{"code": "990011"}]}})
+                          "ledgers": {"strategy": [{"code": "990012"}], "full": [{"code": "990012"}]}})
         C.atomic_json(self.R.LEDGER, {"as_of": "2026-10-22", "strategy": [], "full": [], "version": 3})
         res = self.started("07:20:00")
         res.day.s["steps"].pop("prev_settle")
@@ -849,9 +854,9 @@ class ResidentPath(Base):
         finally:
             E.run_day = saved
         led = jl(self.R.LEDGER)
-        self.assertEqual(seen, [("2026-10-23", ["990011"])])
-        self.assertEqual((led["as_of"], led["strategy"], led["version"]), ("2026-10-23", [{"code": "990011", "entry": "2026-10-23"}], 4))
-        self.assertEqual((res.ctx["ledger_version"], res.ctx["ledgers"]["full"][0]["code"]), (4, "990011"))
+        self.assertEqual(seen, [("2026-10-23", ["990012"])])
+        self.assertEqual((led["as_of"], led["strategy"], led["version"]), ("2026-10-23", [{"code": "990012", "entry": "2026-10-23"}], 4))
+        self.assertEqual((res.ctx["ledger_version"], res.ctx["ledgers"]["full"][0]["code"]), (4, "990012"))
 
     def test_forced_kill_in_settlement_substep_then_restart(self):
         res1 = self.resident()

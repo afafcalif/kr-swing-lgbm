@@ -442,8 +442,11 @@ def status_text(v):
     filt = ("통과" if f.get("filter_ok") else "미통과") if f else "아직 모름 (스냅샷 전)"
     bd = d.get("buy_decision")
     bf = hm(v.get("buy_from") or "15:21:00")
+    holiday = bool(v.get("holiday") or (d.get("steps") or {}).get("holiday"))
     if bd:
         buy = f"{'가능' if bd.get('new_buy_ok') else '안 함'} ({hm(bd.get('time'))} {bd.get('reason') or buy_sent_text(v, bd)})"
+    elif holiday:  # 11Y: 휴장일은 "준비 확인 전 또는 장애로 매수 안 함" 대신
+        buy = "휴장일"
     else:
         tags = d.get("buy_block") or []
         buy = (f"차단 {tags}" if tags else "차단 없음") + ("" if v.get("buy_allowed") else " · 준비 확인 전 또는 장애로 매수 안 함") + f" ({bf} 매수 판단 전)"
@@ -459,7 +462,7 @@ def status_text(v):
         when = f"하루 시작 {hm(cs.get('time'))}" + (f" · {closed}" if closed else "")
     else:
         code, env, orders, cs = pr.get("code"), pr.get("env"), pr.get("orders"), None
-        when = (f"{closed} · " if closed else "휴장일 · " if d.get("steps", {}).get("holiday") else "하루 시작 전 · ") \
+        when = (f"{closed} · " if closed else "휴장일 · " if holiday else "하루 시작 전 · ") \
             + f"상주 설정 (시작 {pr.get('started') or '-'})"
     lines = [f"[상태] {md(v['today'])} {hm(v['now'])}",
              f"하트비트 {hb}",

@@ -144,6 +144,7 @@ def stop_flag():
 
 
 REPEAT = N.Repeat(ERROR_REPEAT_MIN)
+KRX_AUTH_LOCK = threading.Lock()  # 11Y: KRX 401 알림 하루 한 번 (여러 스레드)
 
 
 def alert(msg):
@@ -886,7 +887,10 @@ class Resident:
                     out["data"] = {"daily_update": "ok"}
                 except Exception as e:  # noqa: BLE001
                     out["data"] = {"daily_update": "fail", "error": repr(e)[:300]}
-                out["data"]["official_missing_dates"] = jload(daily.data_file("update.json", daily.APPEND_DIR), {}).get("official_missing_dates", [])
+                u_ = jload(daily.data_file("update.json", daily.APPEND_DIR), {})
+                out["data"]["official_missing_dates"] = u_.get("official_missing_dates", [])
+                if out["data"]["daily_update"] == "ok" and u_.get("official_error"):  # 11Z A: KRX 요청 실패 -> 공식 시세 기다리는 날로 반영됨
+                    out["data"]["official_error"] = u_["official_error"]
                 out["data"]["attempt"] = self.now().strftime("%H:%M:%S")
             # 11K 보완 3: 공식 일봉 재판단·전날 복구 값은 모델·메모리 적재와 따로, 먼저 (모델이 없거나 적재가 실패해도 08:30 전에 적용되게)
             self.judge_work(day, out)
@@ -928,6 +932,26 @@ class Resident:
                 self.probe_thread.start()
                 return
 
+    def krx_auth_check(self, err, where):
+        """11Y: KRX 가 401 이면 "[KRX 인증 실패] ..." 알림을 하루 한 번 (state_dir/krx_auth_alert.json 에 그날 날짜, 재시작해도 한 번).
+        다른 오류(시간 초과·연결·5xx·빈 응답)는 아무것도 안 함 (원래 경로의 기록·알림 그대로). 여러 스레드에서 불림 (기준가 측정·공식 시세 확인). 반환 이번에 알렸는가"""
+        try:
+            if not C.krx_auth_failed(err):
+                return False
+            t = self.now()
+            p = os.path.join(CFG["state_dir"], "krx_auth_alert.json")
+            with KRX_AUTH_LOCK:
+                last = jload(p, {}) or {}
+                if last.get("date") == str(t.date()):
+                    rlog(f"KRX 인증 실패 다시 ({where}) — 알림은 오늘 {last.get('time')} 에 보냄", "WARN")
+                    return False
+                atomic_json(p, {"date": str(t.date()), "time": t.strftime("%H:%M:%S"), "where": where, "error": str(err)[:300]})
+            alert(f"{C.KRX_AUTH_ALERT} (처음: {t:%H:%M} {where})")
+            return True
+        except Exception as e:  # noqa: BLE001  (알림 판단 실패가 원래 경로를 막지 않게)
+            rlog(f"KRX 인증 실패 확인 오류 ({where}): {e!r}"[:300], "WARN")
+            return False
+
     def _base_probe(self, day, slot, at_hms=None):
         """스레드: ka10095 로 대상 종목 기준가 등을 logs/exec/base_probe/{날짜}_{HHMM}.parquet 에, 지난 날 측정은 KRX 기준가와 대조 (상태 파일은 안 고침).
         HHMM = 실제 측정 시각 at_hms (거래시간 변경일은 밀린 시각, 평소 = slot)"""
@@ -943,6 +967,7 @@ class Resident:
                  + (f", KRX 대조 {({k: {s_: v_['same_as_krx'] for s_, v_ in v['slots'].items()} for k, v in cmp.items()})}" if cmp else ""))
         except Exception as e:  # noqa: BLE001  (측정만: 실패해도 매매 영향 없음)
             rlog(f"아침 기준가 측정 오류 ({at_hms[:5]}): {e!r}"[:300], "WARN")
+            self.krx_auth_check(e, f"아침 기준가 KRX 대조 {at_hms[:5]}")
 
     # ------------------------------------------------------------ 11S C2: 장중 키움 재수집
 
@@ -1008,6 +1033,7 @@ class Resident:
         lv = "INFO" if not failed or same else "WARN"
         if r.get("error"):
             rlog(f"장중 재수집 {slot[:5]} 오류: {r['error']}"[:300], "WARN")
+            self.krx_auth_check(r["error"], f"장중 재수집 {slot[:5]}")
             return
         if not r.get("published"):
             rlog((f"장중 재수집 {slot[:5]}: 새 버전 없음 ({r.get('reason')}), 남은 실패 {sorted(failed)}"
@@ -1206,8 +1232,14 @@ class Resident:
                 d.finish("data", S.FAILED, info)
                 d.err(f"일봉 반영 실패: {info.get('error')}"[:300])
                 alert(f"[일봉 반영 실패] {info.get('error')}"[:300])
+                self.krx_auth_check(info.get("error"), "일봉 반영 (KRX 공식 시세)")
             else:
                 d.mark("data", {**info, "universe": self.prep_uni})  # 11W G1: 그날 일봉을 받은 종목 목록
+                if info.get("official_error"):  # 11Z A: KRX 요청 실패여도 키움 행은 보관, 공식 시세 재확인이 평소처럼 (마감까지 없으면 그때 오류·알림)
+                    miss_ = info.get("official_missing_dates")
+                    rlog((f"일봉 반영: 공식 시세 요청 실패 -> {miss_} 공식 시세 기다리는 날로, {T['official_retry_until']} 까지 다시 확인: "
+                          if miss_ else "일봉 반영: 공식 시세 요청 실패, 필요한 날은 캐시에 있어 반영함: ") + f"{info['official_error']}"[:400], "WARN")
+                    self.krx_auth_check(info["official_error"], "일봉 반영 (KRX 공식 시세)")
         if out.get("error"):
             d.err(f"준비 실패 ({self.prep_reason}): {out['error']} | {out.get('trace', '')}"[:800], key="prep_fail")  # 11W B2: 다시 적재 실패도 해결 대상
             if self.pool is not None and self.ctx.get("prep"):  # 다시 적재 실패: 이전 적재 유지 (판단은 이전 준비 결과 그대로)
@@ -1580,6 +1612,7 @@ class Resident:
         d = self.day
         prev = str(S.prev_trading_day(d.date, self.holidays).date())
         pos = self.positions()
+        self.recheck_bases(pos)  # 11ZB: 15:30 1분봉 종가로 본 이벤트 판단을 공식 종가로 다시 (아래 공식 손절가의 events_k 보다 먼저)
         codes = [c for c, p in pos["held"].items() if p.get("judged_on") == prev and p.get("judged_by", "15:30 1분봉") == "15:30 1분봉"]
         if not codes:
             return {"n": 0}
@@ -1640,6 +1673,39 @@ class Resident:
         if changed:
             alert(f"[공식 일봉 재판단] {prev} 15:30 1분봉 판단과 다름 -> 공식 값: {changed}"[:400])
         return {"n": len(codes), "diffs": len(diffs), "changed": len(changed)}
+
+    def recheck_bases(self, pos):
+        """11ZB: 보유 종목의 그날 이벤트 판단 중 전날 15:30 1분봉 종가로 본 것(공식 일봉이 늦은 날의 08:30·손절 감시 기준가 확인)을 전날 공식 일봉이
+        들어온 뒤 공식 종가로 다시 본다 (positions.base_recheck). 손절가가 바뀌면 저장·알림, 바뀌기 전 손절가로 오늘 생긴 손절 의무는 보낸 주문이 없고
+        현재가 >= 새 손절가면 해제 (release_temp_duties). 수동 확인 중인 종목은 안 봄. 공식 일봉 재판단(official_vs_1530) 맨 앞에서 부름"""
+        at = self.now().strftime("%H:%M:%S")
+        out, old = {}, {}
+        for c, p in pos.get("held", {}).items():
+            if P.in_review(p):
+                continue
+            before = p.get("stop_price")
+            ch = P.base_recheck(c, p, at, self.holidays)
+            if ch:
+                out[c] = ch
+                if before and abs(float(p["stop_price"]) - float(before)) > 0.5:
+                    old[c] = float(before)
+        if not out:
+            return {}
+        released = self.release_temp_duties(pos, list(old), old=old) if old else {}
+        save_positions(pos)
+        with self.day.lock:
+            self.day.s.setdefault("base_recheck", []).append({"time": at, "codes": out, "released": released})
+            self.day.save()
+        for c, ch in out.items():
+            for r in ch:
+                msg = (f"{c} {r['date']}: 기준가 {r['base']:,.0f} / 전날 공식 종가 {r['prev_close_official']:,.0f} -> k {r['k_new']:.4f} "
+                       f"(전날 15:30 1분봉 종가 {r['prev_close_1530']:,.0f} 로 본 k {r['k_old']:.4f})")
+                if c in old:
+                    rlog(f"이벤트 손절가 재확인 {msg}, 손절가 {r['stop_before']:,.0f} -> {r['stop_after']:,.0f}", "WARN")
+                    alert(f"[이벤트 손절가 재확인] {msg} -> 손절가 {r['stop_before']:,.0f} -> {r['stop_after']:,.0f}"[:400])
+                else:
+                    rlog(f"이벤트 판단 재확인 (손절가 그대로) {msg}")
+        return out
 
     def retry_official(self):
         """전날 공식 시세가 없어 일봉을 다 넣지 못했으면 official_retry_until(11T: 스냅샷 - 1110초 = 15:01:31)까지 10분마다 확인 (2026-10-23 결정).
@@ -1712,6 +1778,7 @@ class Resident:
             d.save()
         if res.get("error"):
             d.err(f"공식 시세 확인·일봉 다시 반영 실패: {res['error']}", key="official_retry")  # 11W B2: 공식 시세가 반영되면 모두 해결로
+            self.krx_auth_check(res["error"], "공식 시세 재확인")
             return
         if res.get("mode") == "reapply":
             r = res["reapply"]
@@ -2151,6 +2218,7 @@ class Resident:
         day = d.date if d is not None else t.normalize()
         v = {"now": t.strftime("%Y-%m-%d %H:%M:%S"), "today": str(day.date()), "commission": commission_rate(),
              "data_version": self.ctx.get("data_version"), "buy_allowed": self.ctx.get("buy_allowed"), "buy_from": T["buy_from"]}  # 11W O: /status "15:21 매수 판단 전"
+        v["holiday"] = not S.is_trading_day(day, self.holidays)  # 11Y: /status 신규 매수 줄 "휴장일" (하루 시작 전 휴장일도)
         if d is not None:
             with d.lock:
                 v["day"] = json.loads(json.dumps(d.s, default=str))
@@ -3301,7 +3369,7 @@ class Resident:
         return r
 
     def close_calc(self, job):
-        """스레드에서 (11I): 15:30 1분봉 전 종목(ka10080 종목당 1회, 1초 5회 -> 약 2,650종목 9분) -> 15:30 1분봉 기준 상위 3 (8장 12 (2)) +
+        """스레드에서 (11I): 15:30 1분봉 전 종목(ka10080 종목당 1회, 11ZA 시세/차트 묶음 0.4초 -> 약 2,650종목 18분, 상한 16:20) -> 15:30 1분봉 기준 상위 3 (8장 12 (2)) +
         15:20 측정, 그동안 동결 코드 대조(run_day.py rerun, 별도 프로세스)가 함께 돈다. 상태 파일·그날 로그는 고치지 않고 결과만 돌려준다
         (ac_summary 가 날짜·세대를 확인하고 반영). 입력·계산은 예전 ac_summary 와 같다 (같은 결과, test_mock1).
         취소 신호(날짜 바뀜·16:30 정리)나 상한 시각(close_calc_until, 기본 16:20)이면 종목마다·단계마다 확인해 CloseCalcStop"""
@@ -3329,7 +3397,7 @@ class Resident:
         started = self.start_rerun(d.date, rr)
         try:
             caller = self.quote_caller()
-            crow, bars = {}, {}
+            crow, bars, cvs = {}, {}, {}
             for code in list(ctx.get("rows") or {}):
                 check()
                 try:
@@ -3337,11 +3405,17 @@ class Resident:
                     cv = Q.close_values(bars[code])
                 except ValueError:
                     cv = None
+                cvs[code] = cv
                 if cv:  # 11R: 스냅샷 행의 그날 기준가·직전 거래일도 넘김 (11Q A 와 같은 그날 계수)
                     sv0 = ((ctx.get("rows") or {}).get(code) or ({},))[0] or {}
                     crow[code] = ({**{k: cv[k] for k in ("open", "high", "low", "close", "volume", "amount")},
                                    **{k: sv0[k] for k in ("base", "prev_day") if k in sv0}}, None, None)
             out["bars_s"], out["bars_n"] = round(time.time() - t0, 1), len(bars)
+            try:  # 11Z B: 1분봉 합계 저장 (다음 날 공식 시세와 비교, 측정용). 실패해도 계산은 그대로
+                import daily
+                out["bars_saved"] = daily.save_close_bars(d.date, cvs)
+            except Exception as e:  # noqa: BLE001
+                out["bars_saved"] = {"error": repr(e)[:200]}
             check()
             if crow:
                 ic = Q.index_close_today(caller, d.date)
@@ -3426,7 +3500,7 @@ class Resident:
                     d.set("rerun_incomplete", inc)
                     log["rerun_incomplete"] = inc
                     alert(f"[대조 미완료] {d.date.date()} {ro['rerun']['incomplete']} — 매수 차단 안 함"[:300])
-            log["close_calc_timing"] = {k: cr.get(k) for k in ("started", "finished", "seconds", "bars_s", "bars_n")}
+            log["close_calc_timing"] = {k: cr.get(k) for k in ("started", "finished", "seconds", "bars_s", "bars_n", "bars_saved")}
             rr = log.get("rerun")
             for n in NAMES:
                 if (rr or {}).get(n, {}).get("same_3of3") is False:
@@ -4144,6 +4218,8 @@ class Resident:
             st.update(ok=bool(got and r.get("ok")), result=MO.summary_line(r) if got else f"[월별 모델 실패] {month}: 프로세스가 결과 없이 끝남 (로그 {st.get('log')})")
             atomic_json(sp, st)
             alert(st["result"])
+            if not st["ok"]:
+                self.krx_auth_check(f"{st['result']} {r.get('error') or ''}", "월별 학습·종목 목록")
             if st["ok"]:
                 self.model_bad.discard(month)
                 if self.day is not None and self.day.date.strftime("%Y-%m") == month:  # 첫 거래일: 새 모델로 다시 적재 -> 그날 매수 가능
@@ -4279,6 +4355,8 @@ class Resident:
             rlog(f"설정: {CFG.get('_source')} 의 예전 시각 키 무시 {CFG['_legacy_times']} -> 주문 계획 스냅샷 {BASE_T['snapshot']} 기준 "
                  f"(데이터 확인 {BASE_T['data_check']}, 다시 적재 채택 경계 {BASE_T['no_reload_after']}, 재수집 시작·공개 마감 "
                  f"{BASE_T['refetch_start_until']}·{BASE_T['refetch_publish_by']}, 공식 시세 재시도 마감 {BASE_T['official_retry_until']})", "WARN")
+        if CFG.get("official_fallback"):  # 11Z C: 설정만 있음 (공식 시세 대체는 측정 뒤 ③ 에서 구현)
+            rlog("설정: official_fallback 켬 -> 아직 동작 없음 (공식 시세 대체 미구현, 마감까지 공식 시세 없으면 지금처럼 신규 매수 안 함)", "WARN")
         self.start_heartbeat()
         try:
             self.start_bot()  # 11W A: 조회 명령 (실패해도 상주는 계속)

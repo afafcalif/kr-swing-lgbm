@@ -113,17 +113,17 @@ class AfterCloseRestart(Base):
 class NoteViewIsolated(Base):
     def test_note_view_error_does_not_skip_qty_review(self):
         self.clk.t = pd.Timestamp("2026-11-10 10:00:00")
-        P.save(self.R.POSITIONS, {"held": {"990011": held(28, 31_000, 30_000)}, "trade_seq": 1})
-        self.fk.balance_rows = [bal_row("990011", 56, avg=31_000)]                # 계좌 > 장부 -> 수동 확인 표시
+        P.save(self.R.POSITIONS, {"held": {"990012": held(28, 31_000, 30_000)}, "trade_seq": 1})
+        self.fk.balance_rows = [bal_row("990012", 56, avg=31_000)]                # 계좌 > 장부 -> 수동 확인 표시
         res = self.started("10:00:00", live=False)
-        self.quotes["990011"] = 33_000.0
+        self.quotes["990012"] = 33_000.0
 
         def boom(r):
             raise RuntimeError("조회용 값 저장 실패")
         res.note_view = boom
         r = res.stop_minute()
-        self.assertEqual(r["qty_changed"], {"990011": {"file": 28, "account": 56}})
-        self.assertIn("qty_review", res.positions()["held"]["990011"])           # 예전: 예외로 표시·저장을 건너뜀
+        self.assertEqual(r["qty_changed"], {"990012": {"file": 28, "account": 56}})
+        self.assertIn("qty_review", res.positions()["held"]["990012"])           # 예전: 예외로 표시·저장을 건너뜀
         logs = ""
         for fn in os.listdir(os.path.join(self.R.LOG_DIR, "resident")):          # 상주 로그 파일 이름은 실제 날짜
             with open(os.path.join(self.R.LOG_DIR, "resident", fn), encoding="utf-8") as f:

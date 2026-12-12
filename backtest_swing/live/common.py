@@ -43,6 +43,23 @@ UNIVERSE_POINTER = "data/universe_current.json"
 UNIVERSE_DEFAULT = sd.UNIVERSE
 
 
+# 11Y: KRX Open API 인증 실패(HTTP 401) 알림 글. 2026-11-30 서비스 이용 기간(11-19) 만료로 401 -> 공식 시세·종목 목록 실패 (재신청으로 복구).
+# 날짜는 2026-11-30 재신청 기준 (인증키 만료 2027-10-19, 서비스 7개 만료 2027-11-29). 다시 신청하면 이 글의 날짜도 고친다
+KRX_AUTH_ALERT = ("[KRX 인증 실패] 서비스 이용 기간 만료 또는 키 문제 의심 — 인증키 2027-10-19, 서비스 7개 2027-11-29 만료, "
+                  "openapi.krx.co.kr 서비스 이용에서 재신청")
+
+
+def krx_auth_failed(err):
+    """11Y: KRX Open API(krx.co.kr) 가 HTTP 401 을 냈는가. err = 예외(requests HTTPError) 또는 기록된 오류 글(repr).
+    시간 초과·연결 오류·5xx·빈 응답·다른 서버(키움 등)의 401 은 아님"""
+    import re
+    resp = getattr(err, "response", None)
+    if resp is not None and getattr(resp, "status_code", None) == 401:
+        return "krx.co.kr" in str(getattr(resp, "url", "") or "") or "krx.co.kr" in str(err)
+    s = repr(err) if isinstance(err, BaseException) else str(err or "")
+    return "krx.co.kr" in s and re.search(r"(?<![\d.])401(?![\d.])", s) is not None
+
+
 def universe_for(day, pointer=None):
     """day 에 쓸 대상 종목 목록 파일 (포인터에서 from <= day 인 마지막 항목, 없으면 기본 data/universe_20261019.csv)"""
     import json
@@ -396,6 +413,15 @@ ORDER_TRS_ALL = {"kt10000", "kt10001", "kt10003"}
 ACCOUNT_TRS = {"kt00001", "kt00002", "kt00003", "kt00004", "kt00005", "kt00007", "kt00008", "kt00009", "kt00013", "kt00015", "kt00016",
                "kt00017", "kt00018", "kt50020", "kt50021", "kt50030", "kt50031", "kt50032", "kt50075"}
 ACCOUNT_GAP = 1.2  # 초당 1회 -> 1.2초 (여유)
+# 11ZA: 키움 2026-12-09 공지 "국내주식 시세/차트 카테고리 TR 초당 3회" (12-09 18~22시부터 일시, 복구는 나중 공지). 공지에 TR 목록 없음 ->
+# 키움 REST API 문서(kiwoom/kiwoom_rest_api_doc.pdf 목차) 중분류 "시세"·"차트" 전체. 상주가 부르는 것은 ka10080·ka10081·ka20005·ka20006 넷
+# (ka10095 관심종목정보 = 종목정보, ka20001 업종현재가 = 업종, ka10075·ka10076 = 계좌 -> 대상 아님, 설정 market_extra 로 더할 수 있음)
+MARKET_TRS = {"ka10004", "ka10005", "ka10006", "ka10007", "ka10011", "ka10044", "ka10045", "ka10046", "ka10047", "ka10063", "ka10066", "ka10078",
+              "ka10086", "ka10087", "ka50010", "ka50012", "ka50087", "ka50100", "ka50101", "ka90005", "ka90006", "ka90007", "ka90008", "ka90010",
+              "ka90013",  # 시세
+              "ka10060", "ka10064", "ka10079", "ka10080", "ka10081", "ka10082", "ka10083", "ka10094", "ka20004", "ka20005", "ka20006", "ka20007",
+              "ka20008", "ka20019", "ka50079", "ka50080", "ka50081", "ka50082", "ka50083", "ka50091", "ka50092"}  # 차트 (업종·지수 차트 ka2000x 포함)
+MARKET_GAP = 0.4  # 설정 rate_limits.<env>.market 이 없을 때 (초당 2.5회). 0 이하면 이 묶음 끔 (키움 복구 뒤 설정만 바꿈)
 
 
 class RateGate:
@@ -406,6 +432,8 @@ class RateGate:
       11W O: 계좌 TR(ACCOUNT_TRS, 키움 2026-11-09 공지 "국내주식 계좌 TR 초당 5회 -> 1회", 11-12 18:00 적용) 은 TR 별인지 합산인지 불명확 ->
         대상 전체를 공용 키 (env, "account") 하나로 묶어 max(설정 account, ACCOUNT_GAP) 초 (설정이 낮춰도 1.2 초 아래로 안 감). 실전은 이 키만
         (query·TR 이름 키(예전 kt00018 0.5) 안 씀), 모의는 같은 TR same_tr 도 그대로. 그 env 의 제한이 꺼져 있으면(빈 dict) 대기 0 (시험·도구)
+      11ZA: 시세/차트 TR(MARKET_TRS + 설정 market_extra, 키움 2026-12-09 공지 "초당 3회") 은 공용 키 (env, "market") 하나로 묶어 설정 market 초
+        (없으면 MARKET_GAP 0.4, 0 이하면 묶음 끔 = 키움 복구 뒤 설정만 바꿈, 계좌처럼 아래 한계 없음). 실전 query·모의 same_tr·TR 이름 키는 그대로 함께 (더 긴 쪽이 이김)
     예약 방식: 잠금 안에서 다음 빈 시각을 예약하고 잠금 밖에서 그때까지 잠 (긴 대기가 다른 TR 을 막지 않음, 먼저 온 순서). 꺼져 있으면(limits 비어 있음) 대기 0"""
 
     lock = threading.Lock()
@@ -438,6 +466,12 @@ class RateGate:
         cat = "order" if tr in ORDER_TRS_ALL else "query"
         if cat in lim:
             out.append(((env, cat), float(lim[cat])))
+        extra = lim.get("market_extra") or ()
+        if lim and tr not in ORDER_TRS_ALL and (tr in MARKET_TRS or tr in ({extra} if isinstance(extra, str) else set(extra))):  # 11ZA: 시세/차트 공용 묶음
+            g = lim.get("market")
+            g = MARKET_GAP if g is None else float(g)
+            if g > 0:
+                out.append(((env, "market"), g))
         if tr in lim:
             out.append(((env, tr, "tr"), float(lim[tr])))
         return out

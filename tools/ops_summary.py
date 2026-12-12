@@ -18,6 +18,7 @@ import re
 import sys
 from pathlib import Path
 
+TREND = ("trend_sell", "trend_late")             # 추세 매도: 장 전(08:30 ~) + 개장 전에 못 보내 장중에 다시 보낸 것
 SENT = {"ACCEPTED", "UNKNOWN", "REJECTED"}       # 서버에 보낸 주문 (NOT_SENT·SENDING 은 안 보냄·미확정)
 TRADING_FROM, TRADING_UNTIL = "08:00:00", "15:45:00"   # 장중으로 보는 시간 (코드 갱신 금지 시간과 같음, 거래일만)
 
@@ -78,7 +79,9 @@ def main() -> int:
     res["미체결 취소"] = sum(bool(x.get("cancel")) or ((x.get("unfilled_qty") or 0) > 0 and x.get("status") == "ACCEPTED") for x in sent)
     res["매수 체결"] = sum(x.get("side") == "buy" for x in filled)
     res["손절 매도 체결"] = sum(x.get("stage") == "stop" for x in filled)
-    res["추세 매도 체결"] = sum(x.get("stage") == "trend_sell" for x in filled)
+    res["추세 매도 체결"] = sum(x.get("stage") in TREND for x in filled)
+    res["ㄴ 개장 뒤 다시 보낸 추세 매도 체결"] = sum(x.get("stage") == "trend_late" for x in filled)
+    res["거부 (단계별)"] = dict(collections.Counter(f'{x["_day"]} {x.get("stage")}' for x in sent if x.get("status") == "REJECTED"))
     rebuy = 0
     for day in days:
         dr = [x for x in filled if x["_day"] == day]
@@ -162,7 +165,7 @@ def main() -> int:
                 if (d / "base_probe" / f"{day}_compare.json").is_file() else []
             special.append({"날짜": day, "정규장": f"{sh.get('open')}~{sh.get('close')}", "확정": sh.get("confirmed"),
                             "매수 주문": span([x for x in dr if x.get("side") == "buy"]),
-                            "추세 매도 주문": span([x for x in dr if x.get("stage") == "trend_sell"]),
+                            "추세 매도 주문": span([x for x in dr if x.get("stage") in TREND]),
                             "손절 주문": span([x for x in dr if x.get("stage") == "stop"]),
                             "정산": ((s.get("settlement") or {}).get("time") or "-"),
                             "기준가 측정 회차": slots})

@@ -49,8 +49,8 @@ RETRY_MAX_GAP = 10
 CANCEL_MAX = 2            # 15:35 취소: 서버가 거부·불명(REJECTED·UNKNOWN)으로 답한 시도는 이만큼까지 (11V: NOT_SENT 는 안 셈)
 CANCEL_GAP_SEC = 30       # 11V: 보내지 않음(NOT_SENT: 유량·인증 등)이면 이 간격(초) 뒤 정산을 다시 돌릴 때 다시
 CANCEL_NOT_SENT_MAX = 10  # 11V: NOT_SENT 만 계속될 때의 안전 상한 (정산 다시 돌리기 횟수 안)
-CAP_BEFORE_OPEN = 10  # 11W P: 추세 매도 절대 상한 = 장 시작(stop_from) 이만큼(초) 전 (평소 08:59:50, 거래시간 변경일은 그날 시각표)
-CAP_CLOSE_AFTER = 50  # 11W P: 매수·손절 절대 상한 = 전송 마감(stop_send_until) + 이만큼(초) = 장 마감 동시호가 끝 10초 전 (평소 15:29:50)
+CAP_BEFORE_OPEN = 10   # 11W P: 추세 매도 절대 상한 = 거래소 정규장 개장 이만큼(초) 전 (평소 08:59:50, 거래시간 변경일은 그날 시각표) (11Y: 설정 아님)
+CAP_BEFORE_CLOSE = 10  # 11W P: 매수·손절 절대 상한 = 거래소 정규장 마감(장 마감 동시호가 끝) 이만큼(초) 전 (평소 15:29:50) (11Y: 설정 아님)
 RATE_RETRIES = 3      # 11L: 유량 초과면 한 번의 보내기 안에서 간격(order_interval, 최소 1초)을 두고 다시 보내는 횟수 (거부 횟수와 따로)
 
 
@@ -801,9 +801,21 @@ class OrderManager:
         self.alerted_unresolved = set()
         self.corrupt_alerted = False
         self.decide_at = None  # 11W P: 이번 회차의 결정 시각 (HH:MM:SS, decided() 안에서만)
-        so, su = (pd.Timestamp(f"2000-01-01 {self.t[k]}") for k in ("stop_from", "stop_send_until"))
-        self.cap = {"trend": (so - pd.Timedelta(seconds=CAP_BEFORE_OPEN)).strftime("%H:%M:%S"),
-                    "close": (su + pd.Timedelta(seconds=CAP_CLOSE_AFTER)).strftime("%H:%M:%S")}
+        self._cap = (None, None)  # (날짜, 상한) 캐시
+
+    @property
+    def cap(self):
+        """11W P 보완 (11Y): 절대 상한은 times 설정이 아니라 거래소 시각표 (state.day_hours: KRX 정규장 개장·마감, 거래시간 변경일 krx_special_hours.json).
+        추세 매도 = 개장 - CAP_BEFORE_OPEN 초 (평소 08:59:50), 매수·손절 = 마감(장 마감 동시호가 끝) - CAP_BEFORE_CLOSE 초 (평소 15:29:50).
+        설정(stop_send_until·trend_sell_until 등)을 바꿔도 상한은 거래소 시각을 넘지 않는다"""
+        import state as S
+        day = self.date()
+        if self._cap[0] != day:
+            h = S.day_hours(day)
+            o, c = (pd.Timestamp(f"2000-01-01 {h[k]}") for k in ("open", "close"))
+            self._cap = (day, {"trend": (o - pd.Timedelta(seconds=CAP_BEFORE_OPEN)).strftime("%H:%M:%S"),
+                               "close": (c - pd.Timedelta(seconds=CAP_BEFORE_CLOSE)).strftime("%H:%M:%S")})
+        return self._cap[1]
 
     @property
     def records(self):

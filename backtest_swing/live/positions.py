@@ -380,6 +380,61 @@ def prev_raw_close(code, prev_day, p=None):
     return None, f"전날({pd.Timestamp(prev_day).date()}) 원주가 종가 모름"
 
 
+SRC_1530 = "전날 15:30 1분봉 종가"  # prev_raw_close 의 잠정 출처 (공식 일봉이 아직 없을 때)
+
+
+def base_recheck(code, p, at, hol=None):
+    """11ZB: 전날 공식 일봉이 없어 전날 15:30 1분봉 종가(SRC_1530)로 본 그날 이벤트 판단(base_check·stop_adjust)을, 공식 일봉이 들어온 뒤
+    공식 종가로 다시 본다 (12-11: 990013·990020 의 15:30 1분봉 종가가 공식 종가와 1.2%·1.6% 달라 이벤트가 없는데 손절가를 내림).
+    k_new = 기준가 / 전날 공식 종가 (0.5% 안이면 1), k_old = 잠정 k (조정 안 했으면 1) -> 손절가 x k_new / k_old, 그날 stop_adjust 를 공식 값으로 바꾸거나
+    (이벤트 없음) 지움, base_check 도 공식 값으로. 전날 공식 일봉이 아직 없으면 그대로 (다음에 다시). 한 번 다시 본 기록(rechecked)은 다시 안 봄.
+    반환 [{date, base, prev_close_1530, prev_close_official, k_old, k_new, stop_before, stop_after}] (다시 본 날마다)"""
+    from engine import BASE_EVENT
+    from state import prev_trading_day
+    bc = p.get("base_check") or {}
+    adj = p.get("stop_adjust") or []
+    todo = {str(x.get("date")) for x in adj if SRC_1530 in str(x.get("source", "")) and not x.get("rechecked")}
+    if bc and SRC_1530 in str(bc.get("source", "")) and not bc.get("rechecked"):
+        todo.add(str(bc.get("date")))
+    if not todo:
+        return []
+    raw, out = raw_daily(code), []
+    for ds in sorted(todo):
+        x = raw[raw.timestamp == prev_trading_day(pd.Timestamp(ds), hol)]
+        if not len(x) or not float(x.close.iat[-1]) > 0:
+            continue  # 공식 일봉이 아직 없음
+        off = float(x.close.iat[-1])
+        olds = [r for r in adj if str(r.get("date")) == ds and SRC_1530 in str(r.get("source", "")) and not r.get("rechecked")]
+        b_rec = bc if str(bc.get("date")) == ds and SRC_1530 in str(bc.get("source", "")) and not bc.get("rechecked") else None
+        src = olds[0] if olds else b_rec
+        base, pc15 = float(src["base"]), float(src["prev_close"])
+        k_old = base / pc15 if olds else 1.0
+        k_raw = base / off
+        event = abs(k_raw - 1) >= BASE_EVENT
+        k_new = k_raw if event else 1.0
+        before = p.get("stop_price")
+        after = float(before) * k_new / k_old if before else before
+        if before and abs(after - float(before)) > 1e-9:
+            p["stop_price"] = after
+            p["stop_basis"] = (f"{p.get('stop_basis', '')} -> {ds} 이벤트 재확인 (기준가 {base:,.0f} / 전날 공식 종가 {off:,.0f} = k {k_raw:.4f}, "
+                               f"15:30 1분봉 종가 {pc15:,.0f} 로 본 k {k_old:.4f}) {float(before):,.0f} -> {after:,.0f}")[-300:]
+        adj = [r for r in adj if not any(r is o for o in olds)]
+        if olds or event:
+            p["stop_adjust"] = adj
+        if event:
+            adj.append({"date": ds, "at": at, "source": f"공식 일봉 재확인 (처음: {src.get('source')}, {src.get('at')})", "base": base, "prev_close": off,
+                        "k": round(k_raw, 6), "stop_before": float(olds[0]["stop_before"]) if olds else before, "stop_after": after,
+                        "prev_close_1530": pc15, "rechecked": at})
+        if b_rec is not None:
+            b_rec.update(prev_close=off, k=round(k_raw, 6), adjusted=bool(event and before), prev_close_1530=pc15, rechecked=at,
+                         source=f"{b_rec.get('source')} -> 공식 일봉 재확인")
+        out.append({"date": ds, "base": base, "prev_close_1530": pc15, "prev_close_official": off, "k_old": round(k_old, 6), "k_new": round(k_new, 6),
+                    "stop_before": before, "stop_after": after})
+    if out:
+        p.setdefault("base_rechecked", []).extend({**r, "at": at} for r in out)
+    return out
+
+
 def base_checked(p, day):
     """오늘 기준가 확인을 했는가 (했으면 그 기록)"""
     r = (p or {}).get("base_check")
@@ -591,7 +646,7 @@ def fill_amount(records, kind=None, side=None):
 
 def cash_tolerance(records):
     """11O: 현금 대조 허용치 (원) = 1 + 체결 주문마다 [체결 수량 x 1원 (ka10076 cntr_pric 는 주문의 평균 체결가를 원 단위로 끊은 값이라
-    여러 가격에 나눠 체결되면 1주당 1원 미만 차이, 2026-10-29 990017 156주 기록 2841 = 실제 평균 약 2841.51) + 10원 (수수료 10원 절사 경계)
+    여러 가격에 나눠 체결되면 1주당 1원 미만 차이, 2026-10-29 990021 156주 기록 2841 = 실제 평균 약 2841.51) + 10원 (수수료 10원 절사 경계)
     + 2원 (세금 원 절사 경계, 거래세·농특세 따로)]. 예전 20원 x 건수 + 1 은 체결가 끊김을 넣지 않아 수량이 많은 매도에서 넘침"""
     tol = 1.0
     for r in records:

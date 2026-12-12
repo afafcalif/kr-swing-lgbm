@@ -50,7 +50,7 @@ ALLOW = [
         "test_backup.py", "test_basefactor.py", "test_closed.py", "test_codex.py", "test_confirm.py", "test_csat.py", "test_diag.py",
         "test_failshare.py", "test_fetchfill.py", "test_fix.py", "test_fix11r.py", "test_fix11u.py",
         "test_fix11uv.py", "test_fix11v.py", "test_fix11w.py", "test_fix11wm.py", "test_fix11wn.py", "test_fix11wo.py",
-        "test_fix11wp.py",
+        "test_fix11wp.py", "test_fix11y.py", "test_fix11z.py", "test_fix11za.py", "test_fix11zb.py",
         "test_intraday.py", "test_memcash.py", "test_mock1.py", "test_netguard.py",
         "test_orders.py", "test_rebase.py", "test_safety.py", "test_second.py", "test_snap1520.py", "test_swap.py",
         "test_third.py",
@@ -116,6 +116,33 @@ HOLD_FAKE = {"qa": 24, "qb": 9, "avg": 41_200, "stop": 38_237, "cur_q": 40_550, 
 _Q = r"(?<![\d_.,:\-])"   # 숫자 앞: 다른 숫자·시각·날짜·음수의 일부가 아님
 _E = r"(?![\d_]|[.,:]\d)"  # 숫자 뒤: 숫자가 이어지지 않음
 
+# 11ZB (12-11 운영 조사) 시험·명세에 옮긴 실제 보유 두 종목의 값: 전날 15:30 1분봉 종가·공식 종가·손절가(전·후)·k·차이 %, 다음 날
+# 1분봉 종가, 20일선, 추세 매도 체결 수량·가격·주문번호, 수량. 실제 값은 원본에서 읽고(이 파일에는 적지 않음) 아래 가짜 값으로 바꾼다.
+# 가짜 값은 실제 값과 관계없이 정했고, 손절가 x 기준가 / 종가·k·차이 %·20일선(= 앞 20일선 + (1분봉 종가 - 공식 종가) / 20)은 가짜
+# 값으로 다시 계산한다. 원본에서 못 읽거나 원본 문구가 같은 계산으로 맞지 않으면 실패. 바꾸는 곳: 시험 파일 전체, 명세 11ZB 절.
+ZB_TEST, ZB_SPEC = LIVE + "test_fix11zb.py", "backtest_swing/EXEC_SPEC.md"
+_K = r"[0-9A-Z]{6}"
+ZB_READ = [  # (파일, 정규식, 이름들)
+    (ZB_SPEC, re.compile(_K + r" 기준가 ([\d,]+) / 1분봉 종가 ([\d,]+) = k (0\.\d{4}), " + _K + r" ([\d,]+) / ([\d,]+) = k (0\.\d{4}) "
+                         r'-> "이벤트" 로 손절가를 내림 \(([\d,]+) -> ([\d,]+), ([\d,]+) -> ([\d,]+)\)'),
+     ("b1", "c1", "k1", "b2", "c2", "k2", "s1r", "s1n", "s2", "s2n")),
+    (ZB_SPEC, re.compile(r"15:30 1분봉 종가가 공식 종가와 (\d\.\d)%·(\d\.\d)% 다름"), ("p1", "p2")),
+    (ZB_SPEC, re.compile(r"종가 ([\d,]+) < 20일선 ([\d,]+)"), ("b2x", "ma")),
+    (ZB_SPEC, re.compile(r"15:30 1분봉 ([\d,]+) 이면 20일선 ([\d,]+) -> 추세 아님"), ("c2x", "ma2")),
+    (ZB_SPEC, re.compile(r"접수 (\d{7}) -> (\d+)주 @([\d,]+) 체결"), ("ordno", "fq", "fp")),
+    (ZB_TEST, re.compile(r'\{"held": \{"' + _K + r'": held\(([\d.]+), ([\d.]+)\), "' + _K + r'": held\(([\d.]+), ([\d.]+)\)\}'),
+     ("c1t", "s1", "c2t", "s2t")),
+    (ZB_TEST, re.compile(r'\{"' + _K + r'": \{"2026-10-22": ([\d.]+)\}, "' + _K + r'": \{"2026-10-22": ([\d.]+)\}\}'), ("d1", "d2")),
+    (ZB_TEST, re.compile(r'"""15:30 1분봉 종가가 낮아[^\n]*\n\s+P\.save\(self\.R\.POSITIONS, \{"held": \{"' + _K + r'": held\(([\d.]+),'),
+     ("c1low",)),
+    (ZB_TEST, re.compile(r'self\.quotes\["' + _K + r'"\] = ([\d.]+)'), ("q",)),
+    (ZB_TEST, re.compile(r"\bh = held\(([\d.]+), "), ("c1next",)),
+    (ZB_TEST, re.compile(r'"k": (0\.\d{6})'), ("k1x",)),
+    (ZB_TEST, re.compile(r'return \{"qty": (\d+), '), ("qty",)),
+]
+ZB_FAKE = {"b1": 31_750, "c1": 32_400, "c1low": 31_500, "c1next": 32_550, "d1": 30_300, "s1": "19815.6", "q": 19_900,
+           "b2": 46_350, "c2": 46_950, "s2": 45_610, "d2": 45_900, "ma": 46_520, "fq": 7, "fp": 46_500, "ordno": "0012345", "qty": 38}
+
 # (경로, 원본 문자열 또는 정규식, 바꿀 문자열). 원본에 없으면 실패. 순서대로 적용, 모두 바꾼다.
 # 개인 경로는 이 파일에 적지 않는다: --src 폴더 경로와 DRIVE_REPO 는 PATH_REWRITE 파일에서 따로 바꾼다.
 REWRITE = [
@@ -128,6 +155,10 @@ REWRITE = [
     (LIVE + "SETUP.md", "`subpc-stock-read`", "`subpc-read`"),
     (LIVE + "SETUP.md", "git@github.com:afafcalif/stock.git", "git@github.com:<계정>/<저장소>.git"),
     (LIVE + "SETUP.md", "https://github.com/afafcalif/stock.git", "https://github.com/<계정>/<저장소>.git"),
+    # 키움 REST API 문서 사본(doc_dump.txt, 비공개 저장소 루트)은 제3자 문서라 복사하지 않는다: 공개 사본에서는 그 파일이 없으면 건너뜀
+    (LIVE + "test_fix11za.py", "    def test_doc_category_matches_market_trs(self):\n",
+     '    @unittest.skipUnless(os.path.isfile(os.path.join(ROOT, "doc_dump.txt")), "공개 사본: 키움 API 문서 사본(doc_dump.txt) 없음")\n'
+     "    def test_doc_category_matches_market_trs(self):\n"),
     ("backtest_swing/EXEC_SPEC.md", "3,000만 원 (모의투자 계좌 예수금 30,000,000원)", "3,000만 원 (모의투자 시작 예수금)"),
     # 모의 주문 로그 인용의 종목 코드 (보유 종목이 드러나지 않게)
     ("backtest_swing/EXEC_SPEC.md", re.compile(r"15:21:01 \d{6} 전송 -> 15:21:02 \d{6} 전송"),
@@ -238,7 +269,8 @@ DIGIT_RUN = re.compile(r"(?<![0-9A-Za-z_.])\d{8,11}(?![0-9A-Za-z_])")
 PLACEHOLDER_DIGITS = ("1234567890", "0123456789", "9876543210")  # 시험의 가짜 값
 # 검사에 걸리지만 괜찮은 값: 백업 시험의 가짜 .env 값·가짜 계좌번호, 기준가 시험의 공개 시세 거래대금
 KNOWN_OK = {"Zx9FakeValue_abcdefghijklmnopqrstuvwxyz0123", "81234567", "950465597",
-            "00000000"}  # test_netguard 가짜 계좌번호
+            "00000000",  # test_netguard 가짜 계좌번호
+            "20261401"}  # test_fix11y: 없는 날짜(14월) KRX 요청 문구 (인증 실패가 아닌 예)
 # 숫자가 많은 공개 자료 (백테스트 결과·시험용 과거 일봉): 숫자·키 모양 규칙을 빼고 본다
 LIGHT_PREFIXES = ("backtest_swing/results/", LIVE + "testdata/")
 CHAT_ID = re.compile(r"(?i)chat[_ ]?id[\"']?\s*[:=]\s*[\"']?-?\d{5,}")
@@ -665,6 +697,73 @@ def replace_hold(stage: Path) -> tuple[list[str], list[str]]:
     return errs, sorted(toks | {f"{real['qa']}주", f"{real['qb']}주"})
 
 
+def zb_derived(v: dict) -> dict:
+    """11ZB 값에서 계산되는 것 (손절가 반올림·조정 뒤 손절가·k·차이 %·1분봉 종가 기준 20일선)"""
+    s1 = float(v["s1"])
+    return {**v, "s1r": round(s1), "s1n": round(s1 * v["b1"] / v["c1"]), "s2n": round(v["s2"] * v["b2"] / v["c2"]),
+            "k1": f"{v['b1'] / v['c1']:.4f}", "k2": f"{v['b2'] / v['c2']:.4f}", "k1x": f"{v['b1'] / v['c1']:.6f}",
+            "p1": f"{(v['c1'] / v['b1'] - 1) * 100:.1f}", "p2": f"{(v['c2'] / v['b2'] - 1) * 100:.1f}",
+            "ma2": v["ma"] + (v["c2"] - v["b2"]) // 20}
+
+
+def replace_zb(stage: Path) -> tuple[list[str], list[str]]:
+    """11ZB 시험·명세의 실제 보유 값을 가짜로 (ZB_READ). 반환 (오류, 원본 값 문구들 = 남았는지 검사할 값)"""
+    texts = {p: (stage / p).read_bytes().decode("utf-8") for p in (ZB_TEST, ZB_SPEC)}
+    sec = re.search(r"\n### 11ZB\. .*?(?=\n## |\n### |\Z)", texts[ZB_SPEC], re.S)
+    if not sec:
+        return [f"{ZB_SPEC}: 11ZB 절을 못 찾음 (replace_zb 확인)"], []
+    parts = {ZB_TEST: texts[ZB_TEST], ZB_SPEC: sec.group(0)}
+    got, errs = {}, []
+    for p, rx, names in ZB_READ:
+        m = rx.search(parts[p])
+        if not m:
+            errs.append(f"{p}: 11ZB 실제 값을 원본에서 못 읽음 (ZB_READ 확인)")
+            continue
+        got.update(zip(names, m.groups()))
+    if errs:
+        return errs, []
+    num = lambda s: float(s.replace(",", ""))  # noqa: E731
+    ints = ("b1", "c1", "b2", "c2", "s2", "s1r", "s1n", "s2n", "b2x", "c2x", "ma", "ma2", "fp", "fq", "qty",
+            "c1low", "c1next", "d1", "d2", "q", "c1t", "c2t", "s2t")
+    real = {k: (int(num(got[k])) if k in ints else got[k]) for k in got}
+    want = zb_derived({k: real[k] for k in ("b1", "c1", "b2", "c2", "s1", "s2", "ma")})
+    same = [real[k] == want[k] for k in ("s1r", "s1n", "s2n", "k1", "k2", "k1x", "p1", "p2", "ma2")]
+    same += [real["b2x"] == real["b2"], real["c2x"] == real["c2"], real["c1t"] == real["c1"], real["c2t"] == real["c2"],
+             real["s2t"] == real["s2"]]
+    if not all(same):
+        return [f"{ZB_TEST}·{ZB_SPEC}: 11ZB 원본 값이 계산식과 맞지 않음 (zb_derived 확인)"], []
+    fake = zb_derived(ZB_FAKE)
+    raised = float(fake["s1"]) * fake["b1"] / fake["c1low"]
+    if not (float(fake["s1"]) < fake["q"] < raised):
+        return ["ZB_FAKE: 현재가가 원래 손절가와 올린 잠정 손절가 사이가 아님 (시험 조건)"], []
+    money = ("b1", "c1", "c1low", "c1next", "d1", "q", "b2", "c2", "s2", "d2", "ma", "ma2", "fp", "s1r", "s1n", "s2n")
+    pairs = {}
+    for k in money:
+        pairs[f"{real[k]:,}"], pairs[str(real[k])] = f"{fake[k]:,}", str(fake[k])
+    pairs.update({real["s1"]: fake["s1"], real["k1"]: fake["k1"], real["k2"]: fake["k2"], real["k1x"]: fake["k1x"],
+                  real["ordno"]: fake["ordno"]})
+    rx = re.compile(_Q + "(" + "|".join(sorted(map(re.escape, pairs), key=len, reverse=True)) + r")(?![\d_]|,\d)")
+    exact = {f"{real['p1']}%·": f"{fake['p1']}%·", f"{real['p2']}% 다름": f"{fake['p2']}% 다름",
+             f"{real['fq']}주 @": f"{fake['fq']}주 @", f'"qty": {real["qty"]},': f'"qty": {fake["qty"]},'}
+    out = {}
+    for p, t in parts.items():
+        t, n = rx.subn(lambda m: pairs[m.group(1)], t)
+        if not n:
+            errs.append(f"{p}: 11ZB 바꿀 곳 없음 (replace_zb 확인)")
+        out[p] = t
+    for old, new in exact.items():
+        hit = [p for p in out if old in out[p]]
+        if not hit:
+            errs.append(f"{ZB_TEST}·{ZB_SPEC}: 11ZB 문구(차이 %·체결 수량·수량) 바꿀 곳 없음 (replace_zb 확인)")
+        for p in hit:
+            out[p] = out[p].replace(old, new)
+    (stage / ZB_TEST).write_bytes(out[ZB_TEST].encode("utf-8"))
+    spec = texts[ZB_SPEC]
+    (stage / ZB_SPEC).write_bytes((spec[:sec.start()] + out[ZB_SPEC] + spec[sec.end():]).encode("utf-8"))
+    toks = {f"{real[k]:,}" for k in money} | {real["s1"], real["k1x"], real["ordno"]}
+    return errs, sorted(toks)
+
+
 def head_lines(rel: str) -> set[str]:
     """이 공개 저장소 HEAD(지난 공개본)의 그 파일 줄들. 없으면 빈 집합"""
     r = subprocess.run(["git", "-C", str(DST), "show", f"HEAD:{rel}"], capture_output=True)
@@ -761,6 +860,9 @@ def apply_rewrites(stage: Path, src: Path, held: set[str], names: dict[str, str]
     hold_errs, hold_toks = replace_hold(stage)
     errs += hold_errs
     fill_toks += hold_toks
+    zb_errs, zb_toks = replace_zb(stage)
+    errs += zb_errs
+    fill_toks += zb_toks
     src_forms = sorted({str(src), str(src).replace("\\", "/")}, key=len, reverse=True)
     for p in PATH_REWRITE:
         f = stage / p

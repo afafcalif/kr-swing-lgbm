@@ -100,25 +100,25 @@ class CsatTimes(Base6):
         self.assertTrue(U.allowed(pd.Timestamp("2026-11-19 16:45:00")))
 
     def test_resident_order_windows_on_csat_day(self):
-        hold(self.fk, "990011", 28)
+        hold(self.fk, "990012", 28)
         res = self.started("09:29:00", live=False)
         t = res.om.t
         self.assertEqual({k: t[k] for k in ("trend_sell_from", "trend_sell_until", "stop_from", "stop_until", "stop_send_until", "buy_from",
                                              "no_new_order_after", "close_check")},
                          {k: TABLE[k][1] for k in ("trend_sell_from", "trend_sell_until", "stop_from", "stop_until", "stop_send_until", "buy_from",
                                                    "no_new_order_after", "close_check")})
-        held = {"990011": {"file_qty": 28, "acct": {"qty": 28, "sellable": 28}}}
+        held = {"990012": {"file_qty": 28, "acct": {"qty": 28, "sellable": 28}}}
         for hms in ("08:30:00", "09:29:59"):                                     # 평소 추세 매도 시각에는 안 보냄 (그날 호가 접수 전)
             self.clk.at(hms)
-            self.assertEqual(res.om.trend_sells(["990011"], held), [])
+            self.assertEqual(res.om.trend_sells(["990012"], held), [])
         self.assertEqual(sends(self.fk, "kt10001"), [])
         self.clk.at("09:30:00")                                                   # 개장 30분 전 = 09:30
-        res.om.trend_sells(["990011"], held)
+        res.om.trend_sells(["990012"], held)
         self.assertEqual(len(sends(self.fk, "kt10001")), 1)
-        self.assertEqual(res.om.detect_stops({"990011": {"cur_price": 1.0}}, {"990011": 2.0}, at="09:59:59"), {})   # 손절 감지 10:00 부터
-        self.assertIn("990011", res.om.detect_stops({"990011": {"cur_price": 1.0}}, {"990011": 2.0}, at="10:00:00"))
-        self.assertIn("990011", res.om.detect_stops({"990011": {"cur_price": 1.0}}, {"990011": 2.0}, at="16:20:59"))
-        self.assertEqual(res.om.detect_stops({"990011": {"cur_price": 1.0}}, {"990011": 2.0}, at="16:21:00"), {})
+        self.assertEqual(res.om.detect_stops({"990012": {"cur_price": 1.0}}, {"990012": 2.0}, at="09:59:59"), {})   # 손절 감지 10:00 부터
+        self.assertIn("990012", res.om.detect_stops({"990012": {"cur_price": 1.0}}, {"990012": 2.0}, at="10:00:00"))
+        self.assertIn("990012", res.om.detect_stops({"990012": {"cur_price": 1.0}}, {"990012": 2.0}, at="16:20:59"))
+        self.assertEqual(res.om.detect_stops({"990012": {"cur_price": 1.0}}, {"990012": 2.0}, at="16:21:00"), {})
         self.assertTrue(any(a.startswith("[거래시간 변경일] 2026-11-19") and "스냅샷 16:20:01" in a and "정산 16:40:00" in a and "하루 끝 17:30:00" in a
                             and "확인 필요" not in a for a in self.alerts))
 

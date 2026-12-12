@@ -9,7 +9,7 @@
 - 순서: 장후 특징값 저장(features_eod.py --pending, 별도 프로세스, 실패해도 계속) -> 그날 사본을 로컬 대기 폴더(logs/exec/backup_pending/{날짜}/)에 ->
   대상 확인(대상 폴더 안 표지 파일 KR_SWING_BACKUP) -> 대기 사본을 대상 daily/{날짜}/ 로 옮김 -> 미러 -> 일봉 추가분 버전 솎기 -> 목록 파일 manifests/{날짜}.json.
 - 대상에 못 닿으면(설정 없음·메인 PC 꺼짐·네트워크·표지 파일 없음) 복사하지 않고 기록만. 실패한 날이 3일 연속이면 텔레그램 알림 (하루 한 번). 닿는 날 밀린 것을 한꺼번에.
-- 미러(mirror/): logs/exec, data/live_append, models_live/stage5, models_live/datasets/*/dataset.parquet, data/universe_*.csv, data/universe_current.json.
+- 미러(mirror/): logs/exec, data/live_append, data/close_1530 (11Z), models_live/stage5, models_live/datasets/*/dataset.parquet, data/universe_*.csv, data/universe_current.json.
   바뀐 파일(크기·수정 시각)만 복사, 대상에서는 지우지 않음 (일봉 추가분 버전만 '최근 10거래일 + 월말 버전 + 현재' 로 솎음, 원본은 그대로). 임시 이름으로 쓰고 이름 바꾸기.
   *.new 폴더(학습 중)·logs/exec/backup_pending 은 건너뜀.
 - 그날 사본(daily/{날짜}/): summary.csv, positions.json(+.bak), ledger.json, state/{날짜}.json, state/intents/{날짜}.json, 그날 로그 json ({날짜}.json, {날짜}_*.json).
@@ -408,7 +408,7 @@ class Backup:
         sd_rel = os.path.relpath(self.state_dir, self.root).replace("\\", "/")
         if not sd_rel.startswith(("logs/exec", "..")) and not os.path.isabs(sd_rel):
             files += self._walk(sd_rel)  # state_dir 을 logs/exec 밖으로 바꾼 PC
-        files += self._walk("data/live_append") + self._walk("models_live/stage5")
+        files += self._walk("data/live_append") + self._walk("data/close_1530") + self._walk("models_live/stage5")  # 11Z B: 15:30 1분봉 합계·공식 비교
         ds = os.path.join(self.root, "models_live", "datasets")
         if os.path.isdir(ds):
             files += [f"models_live/datasets/{m}/dataset.parquet" for m in sorted(os.listdir(ds))

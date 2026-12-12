@@ -26,7 +26,7 @@ import settings  # noqa: E402
 import state as S  # noqa: E402
 
 LIMITS = json.load(open(settings.EXAMPLE, encoding="utf-8"))["rate_limits"]
-HELD = {"990011": {"qty": 28, "trade_id": "990011-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래",
+HELD = {"990012": {"qty": 28, "trade_id": "990012-2026-10-20-1", "entry_date": "2026-10-20", "stop_price": 30000.0, "kind": "본래",
                    "avg_price": 31000.0, "entry_price": 31000.0},
         "005930": {"qty": 10, "trade_id": "005930-2026-10-21-2", "entry_date": "2026-10-21", "stop_price": 50000.0, "kind": "점검용",
                    "avg_price": 52000.0, "entry_price": 52000.0}}
@@ -61,17 +61,17 @@ class Delay(Base):
 
     def stop_day(self):
         P.save(self.R.POSITIONS, {"held": copy.deepcopy(HELD), "next_open_sells": {}, "trade_seq": 2,
-                                  "sell_duty": {"990011": O.new_duty("stop", "2026-10-26 15:10:00", "현재가 29000 < 손절가 30000", price=29000.0, stop=30000.0)},
+                                  "sell_duty": {"990012": O.new_duty("stop", "2026-10-26 15:10:00", "현재가 29000 < 손절가 30000", price=29000.0, stop=30000.0)},
                                   "qty_synced": {"date": "2026-10-23", "time": "15:41:00", "by": "15:40"}})
-        self.fk.balance_rows = [bal_row("990011", 28, avg=31000, sellable=28), bal_row("005930", 10, avg=52000, sellable=10)]
-        self.quotes.update({"990011": 29000.0, "005930": 51000.0})
+        self.fk.balance_rows = [bal_row("990012", 28, avg=31000, sellable=28), bal_row("005930", 10, avg=52000, sellable=10)]
+        self.quotes.update({"990012": 29000.0, "005930": 51000.0})
 
     def trend_day(self):
-        P.save(self.R.POSITIONS, {"held": {"990011": copy.deepcopy(HELD["990011"])}, "trade_seq": 1,
-                                  "next_open_sells": {"990011": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 1, "last_status": "NOT_SENT"}},
-                                  "sell_duty": {"990011": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")},
+        P.save(self.R.POSITIONS, {"held": {"990012": copy.deepcopy(HELD["990012"])}, "trade_seq": 1,
+                                  "next_open_sells": {"990012": {"reason": "추세 매도", "since": "2026-10-23", "attempts": 1, "last_status": "NOT_SENT"}},
+                                  "sell_duty": {"990012": O.new_duty("trend", "2026-10-23 15:40:00", "추세 매도")},
                                   "qty_synced": {"date": "2026-10-23", "time": "15:41:00", "by": "15:40"}})
-        self.fk.balance_rows = [bal_row("990011", 28, avg=31000, sellable=28)]
+        self.fk.balance_rows = [bal_row("990012", 28, avg=31000, sellable=28)]
 
 
 class Repro(Delay):
@@ -170,7 +170,7 @@ class Boundaries(unittest.TestCase):
     def om(self, day, times):
         self.clk = FakeClock(f"{day} 09:00:00")
         self.fk = FakeKiwoom(self.clk)
-        self.fk.balance_rows = [bal_row("990011", 28, avg=31000, sellable=28)]
+        self.fk.balance_rows = [bal_row("990012", 28, avg=31000, sellable=28)]
         return O.OrderManager(O.Broker(self.fk, allow_orders=True, env="prod"), clock=self.clk, sleep=self.clk.sleep, times=times)
 
     def days(self):
@@ -186,8 +186,8 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(caps, [{"trend": "08:59:50", "close": "15:29:50"}, {"trend": "09:59:50", "close": "16:29:50"}])
 
     def test_trend_buy_stop_same_rule(self):
-        held = {"990011": {"file_qty": 28, "acct": {"qty": 28, "sellable": 28}}}
-        duty = {"990011": O.new_duty("stop", "x 10:00:00", "손절", price=1.0, stop=2.0)}
+        held = {"990012": {"file_qty": 28, "acct": {"qty": 28, "sellable": 28}}}
+        duty = {"990012": O.new_duty("stop", "x 10:00:00", "손절", price=1.0, stop=2.0)}
         for day, t, sh in self.days():
             cases = [  # (결정, 실제 전송 시각, 보내는가)
                 ("trend", "08:59:00", "08:59:01.500", True), ("trend", "08:59:00", "08:59:50", False), ("trend", "08:59:01", "08:59:01.500", False),
@@ -198,7 +198,7 @@ class Boundaries(unittest.TestCase):
                 self.clk.t = pd.Timestamp(f"{day} {self.hm(now, sh)}")
                 with om.decided(f"{day} {self.hm(dec, sh)}"):
                     if kind == "trend":
-                        om.trend_sells(["990011"], held)
+                        om.trend_sells(["990012"], held)
                     elif kind == "buy":
                         om.place_buys(PLAN, "본래")
                     else:
@@ -230,7 +230,7 @@ class ReadWait(unittest.TestCase):
     def setUp(self):
         self.clk = FakeClock("2026-10-26 08:20:00")
         self.fk = FakeKiwoom(self.clk)
-        self.fk.balance_rows = [bal_row("990011", 28, avg=31000, sellable=28)]
+        self.fk.balance_rows = [bal_row("990012", 28, avg=31000, sellable=28)]
         lim = json.loads(json.dumps(LIMITS))
         lim["prod"]["account"] = lim["mock"]["account"] = 6
         C.RateGate.configure(lim, clock=lambda: self.clk().timestamp(), sleep=self.clk.sleep)
@@ -243,7 +243,7 @@ class ReadWait(unittest.TestCase):
             t0 = self.clk()
             a = b.account()
             b.account()
-            self.assertEqual(a["holdings"]["990011"]["qty"], 28)
+            self.assertEqual(a["holdings"]["990012"]["qty"], 28)
             self.assertGreaterEqual((self.clk() - t0).total_seconds(), 18.0)        # 6초 간격 3번
 
     def test_default_unchanged(self):

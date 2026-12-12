@@ -29,6 +29,10 @@ import common as _C  # noqa: E402
 from common import APPEND_DIR, Caller, data_file, num, pinned_versions, publish_data, sd, s4, version_dir  # noqa: E402
 
 KIWOOM_AMOUNT_UNIT = 1_000_000
+# 11Z B: 장 마감 후 계산(15:32)이 받은 그날 15:30 까지 1분봉 합계 (스냅샷 전 종목, 원주가). 다음 날 공식 시세가 들어오면 종목별 비교 기록.
+# 측정용 (공식 시세 대체 ③ 판단 자료), 매매·판단에 안 씀. None 이면 APPEND_DIR 옆 close_1530 (운영 data/close_1530, 백업 미러 대상)
+CLOSE_BARS_DIR = None
+BAR_COLS = ["open", "high", "low", "close", "volume", "amount"]
 CHECK_DAYS = 5
 REBASE_TOL = 0.002  # 11R B: 키움 비율 K 와 KRX 기준가비의 허용 차이 (0.2%), 5일 비율이 일정한지도 이 값(또는 1원)으로 본다
 
@@ -103,6 +107,95 @@ def _carry_source():
     if a is not None:
         a["timestamp"], r["timestamp"] = pd.to_datetime(a.timestamp), pd.to_datetime(r.timestamp)
     return a, r
+
+
+def load_official(start, end):
+    """11Z A: 공식 시세 start ~ end. 요청이 실패하면(KRX 401·시간 초과·5xx 등) 일봉 반영 전체를 실패시키지 않고 캐시에 있는 날만 쓴다
+    -> 없는 날은 '공식 시세 기다리는 날' (키움 행 보관, 공식 시세 재확인이 평소처럼 돌아 나오면 reapply_official). 반환 (공식 시세, 오류 문자열 또는 None)"""
+    from kiwoom import krx_official
+    try:
+        return krx_official.load_range(start, end), None
+    except AssertionError:  # 시험의 실제 요청 막기
+        raise
+    except Exception as e:  # noqa: BLE001
+        err = repr(e)[:300]
+    parts = []
+    for day in pd.bdate_range(start, end):
+        p = os.path.join(krx_official.CACHE_DIR, f"{day:%Y%m%d}.parquet")
+        if os.path.exists(p):
+            parts.append(pd.read_parquet(p))
+    return (pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()), err
+
+
+def close_bars_dir():
+    return CLOSE_BARS_DIR or os.path.join(os.path.dirname(os.path.normpath(APPEND_DIR)), "close_1530")
+
+
+def save_close_bars(day, cvs):
+    """11Z B: {code: quotes.close_values 결과} -> close_1530/{YYYYMMDD}.parquet (원주가 시가·고가·저가·종가·거래량, 거래대금 = (거래량 x 종가) 합 원,
+    마지막 봉 시각). 임시 이름으로 쓰고 바꿈 (다시 계산하면 덮어씀). 반환 기록"""
+    rows = [{"code": str(c), **{k: float(v[k]) if v.get(k) is not None else np.nan for k in BAR_COLS}, "last_ts": str(v.get("last_ts") or "")}
+            for c, v in cvs.items() if v]
+    bd = close_bars_dir()
+    os.makedirs(bd, exist_ok=True)
+    p = os.path.join(bd, f"{pd.Timestamp(day):%Y%m%d}.parquet")
+    pd.DataFrame(rows, columns=["code"] + BAR_COLS + ["last_ts"]).to_parquet(p + ".tmp", index=False)
+    os.replace(p + ".tmp", p)
+    return {"file": os.path.basename(p), "stocks": len(rows)}
+
+
+def _stats(s):
+    s = s.replace([np.inf, -np.inf], np.nan).dropna().abs()
+    return {"n": int(len(s)), "median": round(float(s.median()), 6), "p95": round(float(s.quantile(0.95)), 6), "max": round(float(s.max()), 6),
+            "over_1pct": int((s > 0.01).sum()), "over_5pct": int((s > 0.05).sum())} if len(s) else {"n": 0}
+
+
+def compare_close_bars(official):
+    """11Z B: 공식 시세(원주가, 거래대금 원)가 있는 날 중 1분봉 합계 파일이 있고 아직 비교 안 한 날 -> 종목별 비교 {날짜}_vs_official.parquet
+    (시가·고가·저가·종가 일치, 거래량 비, 거래대금 추정 오차 = 1분봉 합 / 공식 - 1) + 요약 {날짜}_vs_official.json. 기록만. 반환 {날짜: 요약}"""
+    bd, out = close_bars_dir(), {}
+    if official is None or not len(official) or not os.path.isdir(bd):
+        return out
+    for d, off in official.groupby("date"):
+        tag = f"{pd.Timestamp(d):%Y%m%d}"
+        bp, sp = os.path.join(bd, f"{tag}.parquet"), os.path.join(bd, f"{tag}_vs_official.json")
+        if not os.path.exists(bp) or os.path.exists(sp):
+            continue
+        b = pd.read_parquet(bp)
+        off = off[["code"] + BAR_COLS].drop_duplicates("code")
+        m = b[["code"] + BAR_COLS].merge(off, on="code", how="outer", suffixes=("_bar", "_off"), indicator=True)
+        traded = m.volume_off.fillna(0) > 0
+        m["status"] = np.where(m._merge == "both", np.where(traded, "both", "official_no_trade"),
+                               np.where(m._merge == "left_only", "bars_only", np.where(traded, "official_only", "official_no_trade")))
+        m = m.drop(columns="_merge")
+        for k in ("open", "high", "low", "close"):
+            m[f"{k}_eq"] = (m[f"{k}_bar"] - m[f"{k}_off"]).abs() < 0.5
+        m["volume_ratio"] = m.volume_bar / m.volume_off.where(m.volume_off > 0)
+        m["amount_err"] = m.amount_bar / m.amount_off.where(m.amount_off > 0) - 1
+        both = m[m.status == "both"]
+        hlc = both.high_eq & both.low_eq & both.close_eq
+        bad = both[~hlc]
+        s = {"date": str(pd.Timestamp(d).date()), "compared_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"), "bars": int(len(b)),
+             "both": int(len(both)), "hlc_all_eq": int(hlc.sum()), **{f"{k}_eq": int(both[f"{k}_eq"].sum()) for k in ("open", "high", "low", "close")},
+             "volume_eq": int(((both.volume_bar - both.volume_off).abs() < 0.5).sum()), "volume_ratio_err": _stats(both.volume_ratio - 1),
+             "amount_err": _stats(both.amount_err),
+             "bars_only": sorted(m.loc[m.status == "bars_only", "code"].tolist())[:50], "bars_only_n": int((m.status == "bars_only").sum()),
+             "official_only": sorted(m.loc[m.status == "official_only", "code"].tolist())[:50], "official_only_n": int((m.status == "official_only").sum()),
+             "hlc_diff": [{"code": r.code, **{f"{k}_{w}": float(getattr(r, f"{k}_{w}")) for k in ("high", "low", "close") for w in ("bar", "off")}}
+                          for r in bad.head(50).itertuples()]}
+        m.to_parquet(os.path.join(bd, f"{tag}_vs_official.parquet"), index=False)
+        with open(sp + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(s, f, ensure_ascii=False, indent=1)
+        os.replace(sp + ".tmp", sp)
+        out[s["date"]] = {k: s[k] for k in ("bars", "both", "hlc_all_eq", "bars_only_n", "official_only_n")} | {"amount_err_p95": s["amount_err"].get("p95")}
+    return out
+
+
+def _compare_close_bars(official):
+    try:  # 기록만 (실패해도 일봉 반영은 그대로)
+        return compare_close_bars(official)
+    except Exception as e:  # noqa: BLE001
+        return {"error": repr(e)[:300]}
 
 
 def official_with_chg(start, end):
@@ -454,7 +547,9 @@ def update(only=None, check=None):
 
     codes = only or sd.universe_codes()
     start = min(pd.to_datetime(ix.timestamp)) if len(ix) else yesterday
-    official = krx_official.load_range(start, yesterday)
+    official, off_err = load_official(start, yesterday)  # 11Z A: KRX 실패(401 등)면 그날은 공식 시세 기다리는 날 (예전: 일봉 반영 전체 실패)
+    if off_err:
+        print(f"official request failed -> cached days only, rest waits for official: {off_err}", flush=True)
     off_by = dict(tuple(official.groupby("code"))) if len(official) else {}
     # 공식 시세가 아직 없는 날은 키움 일봉(장 마감 후 가격 섞임)을 넣지 않는다 -> 그날까지 미반영으로 남김 (2026-10-22 결정)
     new_dates = sorted(pd.to_datetime(ix.timestamp).unique()) if len(ix) else []
@@ -550,6 +645,7 @@ def update(only=None, check=None):
            "data_version": f"{pd.Timestamp.now():%Y%m%d%H%M%S}|{(sorted(adj.timestamp.dt.strftime('%Y-%m-%d').unique().tolist()) or ['-'])[-1]}"
                            f"|missing={','.join(str(x.date()) for x in missing_dates) or '-'}",
            "fetch_retry": retries, "official_filled": filled, "fill_unfilled": unfilled, "carry_rebased": carry_rb, "next_day_check": ndc,
+           "official_error": off_err, "close_bars_compare": _compare_close_bars(official),
            **{k: v for k, v in flags.items()}}
     # 확인 리뷰 15: 지수·adj·raw·update.json 을 새 버전 폴더에 다 쓴 뒤 포인터만 교체
     with PUBLISH_LOCK:
@@ -864,6 +960,9 @@ def _reapply_official():
         u["official_received"][str(d.date())] = pd.Timestamp(os.path.getmtime(cp), unit="s", tz="UTC").tz_convert("Asia/Seoul").strftime("%Y-%m-%d %H:%M:%S")
     u["dates"] = sorted(pd.to_datetime(adj.timestamp).dt.strftime("%Y-%m-%d").unique().tolist())
     u["official_missing_dates"] = []
+    if u.get("official_error"):  # 11Z A: 아침 요청 실패 기록은 남기되 지금은 해결됨
+        u["official_error_resolved"], u["official_error"] = u["official_error"], None
+    u["close_bars_compare"] = {**(u.get("close_bars_compare") or {}), **_compare_close_bars(official)}
     u["no_official"] = sorted(set(u.get("no_official", [])) | set(no_off))
     u["missing_row"] = sorted([list(x) for x in u.get("missing_row", [])] + [[c, d_] for c, d_ in lack.items()])
     u["adj_rows"] = len(adj)

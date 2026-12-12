@@ -294,18 +294,18 @@ class Release(Base):
         self.assertFalse(any("해제" in a for a in self.alerts))
 
     def snap_buy(self, base):
-        """15:18 스냅샷·계획 -> 15:22 매수. 990011 = 공식 값으로 채운 종목 (채운 종가 10,000), 전날 평균 39억(후보 밖), 당일 300억 급증으로 상위 1"""
+        """15:18 스냅샷·계획 -> 15:22 매수. 990012 = 공식 값으로 채운 종목 (채운 종가 10,000), 전날 평균 39억(후보 밖), 당일 300억 급증으로 상위 1"""
         import test_codex
         from test_orders import sends
         E = test_codex.E
         res = test_codex.Codex.snapshot_ready(self)
-        raw = pd.DataFrame({"stk_cd": ["990011", "005930"], "upl_pric": ["+13000", "+78000"], "base_pric": [base, "60000"]})
-        snap = pd.DataFrame({"code": ["990011", "005930"], "open": [9800.0, 60000.0], "high": [10500.0, 61000.0], "low": [9700.0, 59000.0],
+        raw = pd.DataFrame({"stk_cd": ["990012", "005930"], "upl_pric": ["+13000", "+78000"], "base_pric": [base, "60000"]})
+        snap = pd.DataFrame({"code": ["990012", "005930"], "open": [9800.0, 60000.0], "high": [10500.0, 61000.0], "low": [9700.0, 59000.0],
                              "close": [10000.0, 60000.0], "volume": [3e6, 100.0], "amount": [3e10, 1e6], "dt": ["20261026"] * 2})
         test_codex.Q.snapshot = lambda caller, cs, **k: (raw, snap, {"returned": 2, "codes": 2, "seconds": 1.0})
-        res.ctx.update(amt20={"990011": 3.9e9, "005930": 9e9}, filled={"990011": {"last_close": 10000.0, "dates": ["2026-10-23"]}})
-        top = pd.DataFrame({"code": ["990011"], "score": [0.9], "raw_close": [10000.0]})
-        out = {"filter": {"filter_ok": True, "prev_kospi_close": 2700.0, "prev_kospi_ma120": 2500.0}, "eligible": pd.DataFrame({"code": ["990011"], "score": [0.9]}),
+        res.ctx.update(amt20={"990012": 3.9e9, "005930": 9e9}, filled={"990012": {"last_close": 10000.0, "dates": ["2026-10-23"]}})
+        top = pd.DataFrame({"code": ["990012"], "score": [0.9], "raw_close": [10000.0]})
+        out = {"filter": {"filter_ok": True, "prev_kospi_close": 2700.0, "prev_kospi_ma120": 2500.0}, "eligible": pd.DataFrame({"code": ["990012"], "score": [0.9]}),
                "market": {}, "errors": [],
                "ledgers": {n: {"top3": top, "busy": [], "skipped_busy": [], "ledger_status": []} for n in ("strategy", "full")}}
         saved = E.run_day
@@ -322,12 +322,12 @@ class Release(Base):
         """11Q A: 공식 값으로 채운 종목도 기준가로 그날 계수 (기준가 9,800 ≠ 채운 종가 10,000 -> 이벤트 계수) -> 11P 보완 filled_base 하루 차단 없음"""
         res, sent = self.snap_buy("9800")
         self.assertNotIn("filled_base", res.day.s.get("buy_block") or [])
-        self.assertEqual([s[2]["stk_cd"] for s in sent], ["990011"])
+        self.assertEqual([s[2]["stk_cd"] for s in sent], ["990012"])
 
     def test_filled_base_match_buys(self):
         res, sent = self.snap_buy("10000")
         self.assertFalse(res.day.s.get("buy_block"))
-        self.assertEqual([s[2]["stk_cd"] for s in sent], ["990011"])            # 정상 매수
+        self.assertEqual([s[2]["stk_cd"] for s in sent], ["990012"])            # 정상 매수
 
 
 if __name__ == "__main__":
